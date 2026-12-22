@@ -105,7 +105,7 @@ void clockByte(char c) {
 }
 
 void label(int x, int y, const char *s, uint32_t color=ink, int size=24) {
-    lcd.setFont(size==32 ? &fonts::lgfxJapanGothic_32 : &fonts::lgfxJapanGothic_24);
+    lcd.setFont(size==32 ? &fonts::lgfxJapanGothic_32 : size==20 ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothic_24);
     lcd.setTextColor(color);
     lcd.drawString(s,x,y);
 }
@@ -165,7 +165,7 @@ void statusBar(uint32_t now) {
 void mapPoint(double latitude, double longitude, int &x, int &y) {
     constexpr double lonMin=122.0, lonMax=146.4, latMin=23.5, latMax=46.2;
     constexpr double xStretch=1.12;
-    constexpr double plotX=50, plotY=252, plotWidth=436, plotHeight=292;
+    constexpr double plotX=50, plotY=248, plotWidth=436, plotHeight=270;
     double scaleX=plotWidth/((lonMax-lonMin)*xStretch);
     double scaleY=plotHeight/(latMax-latMin);
     double scale=scaleX<scaleY?scaleX:scaleY;
@@ -179,12 +179,6 @@ void mapPoint(double latitude, double longitude, int &x, int &y) {
 
 bool insideJapanMap(double latitude, double longitude) {
     return longitude>=122.0 && longitude<=146.4 && latitude>=23.5 && latitude<=46.2;
-}
-
-bool eventCoordinates(const Report &report, double &latitude, double &longitude) {
-    const char *field=strstr(report.text.c_str(),"震源座標 ");
-    return field && sscanf(field+strlen("震源座標 "),"%lf,%lf",&latitude,&longitude)==2 &&
-           insideJapanMap(latitude,longitude);
 }
 
 void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
@@ -201,6 +195,14 @@ void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
 void drawJapanMap() {
     lcd.fillRoundRect(28,190,480,416,16,panel);
     label(50,208,"日本地図",ink);
+    const MapOverlay *overlay=rx.count?&rx.at(selected).map:nullptr;
+    unsigned prefectureCount=0;
+    if (overlay) for (unsigned p=0;p<47;++p) prefectureCount+=(overlay->prefectures>>p)&1;
+    char regionSummary[72];
+    if (overlay && overlay->regionsOutsideJapan)
+        snprintf(regionSummary,sizeof regionSummary,"対象 %u / 地図外 %u",overlay->regionCount,overlay->regionsOutsideJapan);
+    else snprintf(regionSummary,sizeof regionSummary,"対象 %u地域 / %u県",overlay?overlay->regionCount:0,prefectureCount);
+    label(276,212,regionSummary,overlay && overlay->regionCount?amber:muted,20);
     lcd.setFont(&fonts::lgfxJapanGothic_24);
     for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
@@ -210,24 +212,31 @@ void drawJapanMap() {
             int x1,y1,x2,y2;
             mapPoint(a.lat,a.lon,x1,y1);
             mapPoint(b.lat,b.lon,x2,y2);
-            lcd.drawLine(x1,y1,x2,y2,0x4b8490);
+            const bool selectedRegion=overlay && (overlay->prefectures&(uint64_t{1}<<(ring.prefecture-1)));
+            lcd.drawLine(x1,y1,x2,y2,selectedRegion?amber:0x4b8490);
         }
     }
     if (gpsFix && insideJapanMap(gpsLatitude,gpsLongitude)) drawMarker(gpsLatitude,gpsLongitude,green,true);
-    double eventLat=0,eventLon=0;
-    bool hasEvent=rx.count && eventCoordinates(rx.at(selected),eventLat,eventLon);
-    if (hasEvent) drawMarker(eventLat,eventLon,amber,false);
+    const bool hasCoordinate=overlay && overlay->hasCoordinate;
+    if (hasCoordinate && insideJapanMap(overlay->latitude,overlay->longitude))
+        drawMarker(overlay->latitude,overlay->longitude,0xff7186,false);
 
-    lcd.fillCircle(62,561,5,green);
-    label(76,551,gpsFix?(insideJapanMap(gpsLatitude,gpsLongitude)?"GPS 現在地":"GPS 範囲外"):"GPS 測位待ち",gpsFix?green:muted);
-    if (hasEvent) {
-        lcd.fillCircle(300,561,5,amber);
-        label(314,551,"震源",amber);
+    lcd.fillCircle(60,541,5,green);
+    label(72,531,gpsFix?(insideJapanMap(gpsLatitude,gpsLongitude)?"GPS 現在地":"GPS 範囲外"):"GPS 測位待ち",gpsFix?green:muted,20);
+    lcd.drawFastHLine(215,541,22,amber);
+    label(245,531,"対象地域",overlay && overlay->regionCount?amber:muted,20);
+    if (hasCoordinate) {
+        lcd.fillCircle(390,541,5,0xff7186);
+        label(402,531,rx.at(selected).hazard==12?"台風":"座標",0xff7186,20);
     }
     char coordinates[90];
     if (gpsFix) {
         snprintf(coordinates,sizeof coordinates,"GPS %+.4f, %+.4f",gpsLatitude,gpsLongitude);
-        label(50,578,coordinates,muted);
+        label(50,554,coordinates,muted,20);
+    }
+    if (hasCoordinate) {
+        snprintf(coordinates,sizeof coordinates,"%s %+.4f, %+.4f",rx.at(selected).hazard==12?"台風中心":"震源",overlay->latitude,overlay->longitude);
+        label(50,578,coordinates,0xff7186,20);
     }
 }
 

@@ -3,7 +3,227 @@
 #include "QzssFrameBits.h"
 #include "QzssReportId.h"
 #include "QzssMessageFormat.h"
+#include "QzssDcrCodeTables.h"
+#include <cstring>
 #include <string>
+#include <string_view>
+
+struct MapOverlay {
+    uint64_t prefectures = 0;
+    uint16_t regionCount = 0;
+    uint16_t regionsOutsideJapan = 0;
+    double latitude = 0;
+    double longitude = 0;
+    bool hasCoordinate = false;
+};
+
+namespace MapOverlayBuilder {
+using Code = QzssDcrCodeTables::Id;
+
+inline void addPrefecture(MapOverlay &overlay, unsigned prefecture) {
+    if (prefecture>=1 && prefecture<=47) overlay.prefectures |= uint64_t{1} << (prefecture-1);
+}
+
+inline void addRange(MapOverlay &overlay, unsigned first, unsigned last) {
+    for (unsigned code=first; code<=last; ++code) addPrefecture(overlay,code);
+}
+
+inline uint64_t prefecturesForName(std::string_view name) {
+    uint64_t mask=0;
+    for (unsigned code=1; code<=47; ++code) {
+        const char *entry=QzssDcrCodeTables::lookup(Code::Prefecture,code,nullptr,0);
+        if (!entry) continue;
+        const std::string_view full(entry);
+        std::string_view shortName=full;
+        if (full.ends_with("県") || full.ends_with("府") || full.ends_with("都")) shortName.remove_suffix(3);
+        if (name.find(full)!=name.npos || name.find(shortName)!=name.npos)
+            mask |= uint64_t{1} << (code-1);
+    }
+    const auto includes=[name](std::string_view text) { return name.find(text)!=name.npos; };
+    if (includes("北海道") || includes("宗谷") || includes("上川") || includes("留萌") || includes("網走") ||
+        includes("北見") || includes("紋別") || includes("根室") || includes("釧路") || includes("十勝") ||
+        includes("胆振") || includes("日高") || includes("石狩") || includes("空知") || includes("後志") ||
+        includes("渡島") || includes("檜山")) mask |= uint64_t{1} << 0;
+    if (includes("東北")) for (unsigned p=2;p<=7;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("関東")) for (unsigned p=8;p<=14;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("北陸")) for (unsigned p=15;p<=18;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("甲信")) for (unsigned p=19;p<=20;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("東海")) for (unsigned p=22;p<=24;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("近畿")) for (unsigned p=25;p<=30;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("中国地方")) for (unsigned p=31;p<=35;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("四国")) for (unsigned p=36;p<=39;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("九州")) for (unsigned p=40;p<=46;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("奄美")) mask|=uint64_t{1}<<45;
+    if (includes("沖縄")) mask|=uint64_t{1}<<46;
+    if (includes("伊豆諸島") || includes("小笠原")) mask|=uint64_t{1}<<12;
+    if (includes("陸奥湾")) mask|=uint64_t{1}<<1;
+    if (includes("東京湾")) { mask|=uint64_t{1}<<11; mask|=uint64_t{1}<<12; mask|=uint64_t{1}<<13; }
+    if (includes("九十九里") || includes("外房") || includes("内房") || includes("房総")) mask|=uint64_t{1}<<11;
+    if (includes("相模湾") || includes("三浦半島")) mask|=uint64_t{1}<<13;
+    if (includes("佐渡")) mask|=uint64_t{1}<<14;
+    if (includes("能登") || includes("加賀")) mask|=uint64_t{1}<<16;
+    if (includes("若狭")) mask|=uint64_t{1}<<17;
+    if (includes("遠州灘")) mask|=uint64_t{1}<<21;
+    if (includes("伊勢湾")) { mask|=uint64_t{1}<<22; mask|=uint64_t{1}<<23; }
+    if (includes("三河湾")) mask|=uint64_t{1}<<22;
+    if (includes("大阪湾")) { mask|=uint64_t{1}<<26; mask|=uint64_t{1}<<27; }
+    if (includes("紀伊水道")) { mask|=uint64_t{1}<<29; mask|=uint64_t{1}<<35; mask|=uint64_t{1}<<38; }
+    if (includes("瀬戸内海")) for (unsigned p=33;p<=39;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("豊後水道")) { mask|=uint64_t{1}<<37; mask|=uint64_t{1}<<43; }
+    if (includes("有明海")) for (unsigned p=41;p<=43;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("八代海")) mask|=uint64_t{1}<<42;
+    if (includes("日向灘")) mask|=uint64_t{1}<<44;
+    if (includes("薩摩") || includes("大隅")) mask|=uint64_t{1}<<45;
+    if (includes("宮古島") || includes("八重山") || includes("大東島")) mask|=uint64_t{1}<<46;
+    if (includes("八丈島") || includes("鳥島")) mask|=uint64_t{1}<<12;
+    if (includes("日本海中部")) for (unsigned p=15;p<=18;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("日本海西部")) for (unsigned p=31;p<=35;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("山陰")) { mask|=uint64_t{1}<<30; mask|=uint64_t{1}<<31; mask|=uint64_t{1}<<34; }
+    if (includes("若狭湾")) mask|=uint64_t{1}<<17;
+    if (includes("津軽海峡")) { mask|=uint64_t{1}<<0; mask|=uint64_t{1}<<1; }
+    return mask;
+}
+
+inline void addNameRegion(MapOverlay &overlay, std::string_view name) {
+    if (name.empty()) return;
+    ++overlay.regionCount;
+    const uint64_t mask=prefecturesForName(name);
+    if (mask) overlay.prefectures |= mask;
+    else ++overlay.regionsOutsideJapan;
+}
+
+inline void addRegionCode(MapOverlay &overlay, Code table, uint64_t code) {
+    if (!code) return;
+    if (table==Code::LocalGovernment) {
+        ++overlay.regionCount;
+        const unsigned prefecture=static_cast<unsigned>(code/100000ULL);
+        if (prefecture>=1 && prefecture<=47) addPrefecture(overlay,prefecture);
+        else ++overlay.regionsOutsideJapan;
+        return;
+    }
+    if (table==Code::FloodForecastRegion) {
+        ++overlay.regionCount;
+        const unsigned prefecture=static_cast<unsigned>(code/10000000000ULL);
+        if (prefecture>=1 && prefecture<=47) addPrefecture(overlay,prefecture);
+        else ++overlay.regionsOutsideJapan;
+        return;
+    }
+    const char *name=QzssDcrCodeTables::lookup(table,code,nullptr,0);
+    addNameRegion(overlay,name?std::string_view(name):std::string_view{});
+}
+
+inline void addEewRegion(MapOverlay &overlay, unsigned code) {
+    ++overlay.regionCount;
+    if (code>=1 && code<=4) addPrefecture(overlay,1);
+    else if (code>=5 && code<=16) addPrefecture(overlay,code-3);
+    else if (code==17 || code==18 || code==60 || code==61) addPrefecture(overlay,13);
+    else if (code>=19 && code<=51) addPrefecture(overlay,code-5);
+    else if (code==52) addPrefecture(overlay,46);
+    else if (code>=53 && code<=56) addPrefecture(overlay,47);
+    else switch (code) {
+    case 57: addPrefecture(overlay,1); break;
+    case 58: addRange(overlay,2,7); break;
+    case 59: addRange(overlay,8,14); break;
+    case 62: addRange(overlay,15,18); break;
+    case 63: addRange(overlay,19,20); break;
+    case 64: addRange(overlay,22,24); break;
+    case 65: addRange(overlay,25,30); break;
+    case 66: addRange(overlay,31,35); break;
+    case 67: addRange(overlay,36,39); break;
+    case 68: addRange(overlay,40,46); break;
+    case 69: addPrefecture(overlay,46); break;
+    case 70: addPrefecture(overlay,47); break;
+    case 80: ++overlay.regionsOutsideJapan; break;
+    default: ++overlay.regionsOutsideJapan; break;
+    }
+}
+
+inline void addMarineRegion(MapOverlay &overlay, uint64_t code) {
+    if (!code) return;
+    ++overlay.regionCount;
+    const uint64_t before=overlay.prefectures;
+    if (const char *name=QzssDcrCodeTables::lookup(Code::MarineForecastRegion,code,nullptr,0))
+        overlay.prefectures |= prefecturesForName(name);
+    if (code>=1000 && code<1200) addPrefecture(overlay,1);
+    if (code==1140 || code==1150) addPrefecture(overlay,2);
+    if (code>=2000 && code<3000) addRange(overlay,3,4);
+    if (code>=3000 && code<3100) addRange(overlay,8,14);
+    if (code==3120) addPrefecture(overlay,5);
+    if (code==3130) addPrefecture(overlay,15);
+    if (code==3140) addPrefecture(overlay,17);
+    if (code>=3200 && code<3300) addRange(overlay,22,24);
+    if (code==4010) addRange(overlay,33,39);
+    else if (code>=4000 && code<4100) addRange(overlay,36,39);
+    if (code>=4100 && code<4200) addRange(overlay,31,35);
+    if (code==5000) addRange(overlay,40,42);
+    if (code==5100) addRange(overlay,40,43);
+    if (code==5120) addPrefecture(overlay,42);
+    if (code==5130) { addPrefecture(overlay,42); addPrefecture(overlay,46); }
+    if (code>=5200 && code<5300) addRange(overlay,43,46);
+    if (code>=6000 && code<6100) addPrefecture(overlay,47);
+    if (code==6010) addPrefecture(overlay,46);
+    if (overlay.prefectures==before) ++overlay.regionsOutsideJapan;
+}
+
+inline bool coordinate(const uint8_t *frame, unsigned firstBit, double &latitude, double &longitude) {
+    const unsigned latDegrees=QzssDcr::getBits(frame,firstBit+1,7);
+    const unsigned latMinutes=QzssDcr::getBits(frame,firstBit+8,6);
+    const unsigned latSeconds=QzssDcr::getBits(frame,firstBit+14,6);
+    const unsigned lonDegrees=QzssDcr::getBits(frame,firstBit+21,8);
+    const unsigned lonMinutes=QzssDcr::getBits(frame,firstBit+29,6);
+    const unsigned lonSeconds=QzssDcr::getBits(frame,firstBit+35,6);
+    if (latDegrees>90 || lonDegrees>180 || latMinutes>=60 || lonMinutes>=60 || latSeconds>=60 || lonSeconds>=60)
+        return false;
+    latitude=latDegrees+(latMinutes+latSeconds/60.0)/60.0;
+    longitude=lonDegrees+(lonMinutes+lonSeconds/60.0)/60.0;
+    if (QzssDcr::getBit(frame,firstBit)) latitude=-latitude;
+    if (QzssDcr::getBit(frame,firstBit+20)) longitude=-longitude;
+    return true;
+}
+
+inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
+    MapOverlay overlay;
+    if (hazard==2) overlay.hasCoordinate=coordinate(frame,122,overlay.latitude,overlay.longitude);
+    else if (hazard==12) overlay.hasCoordinate=coordinate(frame,102,overlay.latitude,overlay.longitude);
+    switch (hazard) {
+    case 1:
+        for (unsigned i=0;i<80;++i) if (QzssDcr::getBit(frame,130+i)) addEewRegion(overlay,i+1);
+        break;
+    case 3:
+        for (unsigned i=0;i<16;++i) {
+            const unsigned bit=69+i*9;
+            if (QzssDcr::getBits(frame,bit,3)) {
+                const unsigned code=QzssDcr::getBits(frame,bit+3,6);
+                if (code) { ++overlay.regionCount; addPrefecture(overlay,code); }
+            }
+        }
+        break;
+    case 5:
+        for (unsigned i=0;i<5;++i) addRegionCode(overlay,Code::TsunamiForecastRegion,QzssDcr::getBits(frame,100+i*26,10));
+        break;
+    case 6:
+        for (unsigned i=0;i<5;++i) addRegionCode(overlay,Code::CoastalRegion,QzssDcr::getBits(frame,77+i*28,7));
+        break;
+    case 8:
+        for (unsigned i=0;i<5;++i) addRegionCode(overlay,Code::LocalGovernment,QzssDcr::getBits(frame,88+i*23,23));
+        break;
+    case 9:
+        for (unsigned i=0;i<4;++i) addRegionCode(overlay,Code::LocalGovernment,QzssDcr::getBits(frame,89+i*29,23));
+        break;
+    case 10:
+        for (unsigned i=0;i<6;++i) addRegionCode(overlay,Code::WeatherForecastRegion,QzssDcr::getBits(frame,61+i*24,19));
+        break;
+    case 11:
+        for (unsigned i=0;i<3;++i) addRegionCode(overlay,Code::FloodForecastRegion,QzssDcr::getBits(frame,57+i*44,40));
+        break;
+    case 14:
+        for (unsigned i=0;i<8;++i) addMarineRegion(overlay,QzssDcr::getBits(frame,58+i*19,14));
+        break;
+    default: break;
+    }
+    return overlay;
+}
+} // namespace MapOverlayBuilder
 
 inline bool validL1s(const uint8_t *frame) {
     if (frame[0] != 0x53 && frame[0] != 0x9a && frame[0] != 0xc6) return false;
@@ -31,6 +251,7 @@ struct Report {
     bool training;
     time_t received;
     std::string text;
+    MapOverlay map;
 };
 
 class Receiver {
@@ -99,7 +320,7 @@ public:
         head = (head + 15) % 16;
         if (count < 16) ++count;
         auto &report = history[head];
-        report = {id, hazard, sv, 1, getBits(frame, 14, 3) == 7, receiverTime(), std::move(body)};
+        report = {id, hazard, sv, 1, getBits(frame, 14, 3) == 7, receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};
         return true;
     }
 };

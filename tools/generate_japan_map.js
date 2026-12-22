@@ -18,7 +18,7 @@ const decodedArcs = topology.arcs.map((arc) => {
 
 const points = [];
 const rings = [];
-function addRing(references) {
+function addRing(references, prefecture) {
   const ring = [];
   for (let i = 0; i < references.length; i++) {
     const reference = references[i];
@@ -26,28 +26,29 @@ function addRing(references) {
     ring.push(...(i ? arc.slice(1) : arc));
   }
   if (ring.length < 4 || points.length + ring.length > 65535) return;
-  rings.push({ start: points.length, count: ring.length });
+  rings.push({ start: points.length, count: ring.length, prefecture });
   points.push(...ring);
 }
 
 for (const geometry of topology.objects.japan.geometries) {
+  const prefecture = Number(geometry.properties.iso_3166_2.slice(-2));
   if (geometry.type === 'Polygon') {
-    if (geometry.arcs.length) addRing(geometry.arcs[0]);
+    if (geometry.arcs.length) addRing(geometry.arcs[0], prefecture);
   } else if (geometry.type === 'MultiPolygon') {
     for (const polygon of geometry.arcs) {
-      if (polygon.length) addRing(polygon[0]);
+      if (polygon.length) addRing(polygon[0], prefecture);
     }
   }
 }
 
 const pointRows = points.map(([lon, lat]) => `    {${lon.toFixed(5)}f, ${lat.toFixed(5)}f},`).join('\n');
-const ringRows = rings.map(({ start, count }) => `    {${start}, ${count}},`).join('\n');
+const ringRows = rings.map(({ start, count, prefecture }) => `    {${start}, ${count}, ${prefecture}},`).join('\n');
 const header = `#pragma once
 #include <cstdint>
 
 namespace JapanMapData {
 struct Point { float lon; float lat; };
-struct Ring { uint16_t start; uint16_t count; };
+struct Ring { uint16_t start; uint16_t count; uint8_t prefecture; };
 inline constexpr Point points[] = {
 ${pointRows}
 };
