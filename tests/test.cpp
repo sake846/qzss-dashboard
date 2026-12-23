@@ -1,4 +1,5 @@
 #include "Receiver.h"
+#include "DemoReports.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -46,5 +47,59 @@ int main() {
     assert(!feed(bad) && r.badFrame == 1);
     assert(!feed("$QZQSM,,*44") && r.mt43 == 24 && r.qsm == 26);
     assert(r.at(8).text.find("TEST NANKAI INFO") != std::string::npos);
+    DemoReports demo;
+    // Leave a training bulletin partially received while running two demo cycles.
+    auto replay=[&](const char *sentence) {
+        bool accepted=false;
+        for (char c:std::string_view(sentence)) accepted=r.feed(c,1000);
+        return accepted;
+    };
+    assert(!replay(demoSentences[6]));
+    demo.load();
+    assert(demo.verified && demo.validFrames==45);
+    demo.load();
+    assert(demo.verified && demo.count==19 && demo.groupCount()==13);
+    for (unsigned i=0;i<demo.count;++i) {
+        const auto &item=demo.at(i);
+        assert(item.training && item.text.find("訓練")!=std::string::npos);
+        assert(item.text.find("12/24")!=std::string::npos);
+        assert(QzssDcr::getBits(item.frame,14,3)==7);
+        assert(validL1s(item.frame) && item.sv==1);
+    }
+    assert(demo.at(0).text.find("10:00")!=std::string::npos);
+    assert(demo.at(1).map.hasCoordinate && demo.at(1).map.latitude==32.7);
+    assert(demo.at(3).map.regionCount==3 && demo.at(4).map.regionCount==4);
+    assert(demo.at(5).text.find("解除")!=std::string::npos);
+    assert(demo.groupSize(9)==5 && demo.groupSize(10)==3);
+    assert(demo.at(18).text.find("鬼怒川")!=std::string::npos);
+    assert(demo.at(18).text.find("11:50")!=std::string::npos);
+    assert(r.count==12 && r.mt43==25);
+    constexpr unsigned firstPage=6, pageCount=27;
+    for (unsigned i=1;i<pageCount;++i)
+        assert(replay(demoSentences[firstPage+i])==(i+1==pageCount));
+    assert(r.failed==0);
+    assert(r.at(0).text==demo.at(6).text);
+    std::string expected;
+    for (unsigned i=0;i<pageCount;++i) {
+        Qzqsm::Parser parser;
+        Qzqsm::Message message;
+        for (char c:std::string_view(demoSentences[firstPage+pageCount-1-i])) parser.feed(c,message);
+        assert(QzssDcr::getBits(message.frame,201,6)==i+1);
+        assert(QzssDcr::getBits(message.frame,207,6)==pageCount);
+        for (unsigned j=0;j<18;++j) {
+            const char c=static_cast<char>(QzssDcr::getBits(message.frame,57+j*8,8));
+            if (c) expected+=c;
+        }
+    }
+    assert(expected.size()==474);
+    assert(r.at(0).text.substr(r.at(0).text.find("\n\n")+2)==expected);
+    assert(replay(demoSentences[0]));
+    assert(!replay(demoSentences[0]) && r.at(0).repeats==2);
+    std::string damaged=demoSentences[0];
+    damaged[12]='0';
+    assert(!replay(damaged.c_str()) && r.badNmea==2);
+    damaged=demoSentences[0];
+    std::swap(damaged[14],damaged[15]); // NMEA XOR unchanged, L1S CRC invalid.
+    assert(!replay(damaged.c_str()) && r.badFrame==2);
     puts("OK");
 }

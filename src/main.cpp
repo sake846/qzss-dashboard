@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <vector>
 #include "LiveReports.h"
+#include "DemoReports.h"
 #include "RegionalDisplay.h"
 #include "JapanMapData.h"
 #include "SurroundingMapData.h"
@@ -17,11 +18,18 @@ namespace {
 Receiver rx;
 LiveReports live;
 ReportList visible;
+DemoReports demoReports;
+bool demo=false;
+bool mapPicker=false;
 bool browsing=false;
 uint32_t lastTurn=0, lastExpiry=0;
 constexpr unsigned intervals[]={0,5,10,15,30,60};
 unsigned intervalIndex=3;
-const ReportList &view() { return browsing?static_cast<const ReportList &>(rx):visible; }
+const ReportList &view() {
+    if (demo) return demoReports;
+    if (browsing) return rx;
+    return visible;
+}
 HardwareSerial gps(1);
 M5Canvas canvas(&M5.Display);
 lgfx::LovyanGFX *surface=&M5.Display;
@@ -74,9 +82,14 @@ uint32_t floodColor(unsigned level) {
     return infoBlue;
 }
 
+// Preview operational colors in the demo without changing the training flag.
+bool useTrainingColors(const Report &r) {
+    return r.training && !demo;
+}
+
 uint32_t reportColor(const Report &r,unsigned prefecture=0) {
     using QzssDcr::getBits;
-    if (r.training) return muted;
+    if (useTrainingColors(r)) return muted;
     const auto *f=r.frame;
     if (getBits(f,41,2)==2) return clearGreen;
     switch (r.hazard) {
@@ -362,7 +375,7 @@ unsigned regionCount(RegionalDisplay::Category category) {
     return count;
 }
 
-void appendRegionalLines(bool training,unsigned hazard) {
+void appendRegionalLines(bool subdued,unsigned hazard) {
     using Table=QzssDcrCodeTables::Id;
     RegionalDisplay::order(warnings);
     const bool mixedTimes=std::any_of(warnings.begin(),warnings.end(),
@@ -373,7 +386,7 @@ void appendRegionalLines(bool training,unsigned hazard) {
     lcd().setFont(&fonts::lgfxJapanGothicP_20);
     for (const auto &w:warnings) {
         if (w.category.hazard!=hazard) continue;
-        const uint32_t color=training?muted:categoryColor(w.category);
+        const uint32_t color=subdued?muted:categoryColor(w.category);
         std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
         if (w.status==1) text+="（訂正）";
         if (w.status==2) text+="（取消）";
@@ -430,7 +443,7 @@ void selectReport(unsigned index) {
             std::any_of(warnings.begin(),warnings.end(),[&](const auto &w){return w.category.hazard==report.hazard;})) {
             if (!member) issue=body.substr(0,body.find('\n'));
             if (!(shown & (1u<<report.hazard))) {
-                appendRegionalLines(report.training,report.hazard);
+                appendRegionalLines(useTrainingColors(report),report.hazard);
                 finishPage();
             }
             shown|=1u<<report.hazard;
@@ -448,8 +461,8 @@ void selectReport(unsigned index) {
         std::string line;
         auto flush=[&]() {
             if (line.find("＜津波注意報＞")!=std::string::npos) advisory=true;
-            auto color=advisory && !report.training?advisoryGold:title?headingColor:0u;
-            if (report.hazard==11 && !report.training && headingColor!=clearGreen) {
+            auto color=advisory && !useTrainingColors(report)?advisoryGold:title?headingColor:0u;
+            if (report.hazard==11 && !useTrainingColors(report) && headingColor!=clearGreen) {
                 if (line.find("氾濫危険情報")!=line.npos || line.find("氾濫発生情報")!=line.npos) color=warningRed;
                 else if (line.find("氾濫警戒情報")!=line.npos) color=advisoryGold;
                 else if (line.find("警報解除")!=line.npos) color=clearGreen;
@@ -477,11 +490,16 @@ void selectReport(unsigned index) {
 }
 
 void refreshLive(bool focusNew) {
-    uint64_t key=visible.count && !browsing?visible.groupKey(selected):0;
+    uint64_t key=visible.count && !browsing && !demo?visible.groupKey(selected):0;
     const unsigned oldPage=page;
     const uint32_t oldTurn=lastTurn;
     visible=live;
     visible.setDisplayMask(displayMask);
+    if (demo) {
+        if (!focusNew) return;
+        demo=false;
+        settingsMode=mapPicker=false;
+    }
     if (browsing || settingsMode) return;
     unsigned next=0;
     if (!focusNew && key)
@@ -495,6 +513,16 @@ void refreshLive(bool focusNew) {
 }
 
 void statusBar(uint32_t now) {
+    if (demo) {
+        lcd().fillRoundRect(16,8,1028,48,10,amber);
+        label(34,20,"デモ  |  みちびき試験配信  2026/12/24",bg,24);
+        label(696,22,"実際の災害情報ではありません",bg,20);
+        lcd().fillRoundRect(1058,8,98,48,10,buttonBg);
+        centered(1058,22,98,"デモ終了",ink,20);
+        lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
+        centered(1168,22,96,"設定",ink,20);
+        return;
+    }
     const bool live=seen && now-lastByte<3500;
     const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
     const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
@@ -541,7 +569,6 @@ constexpr MapRange wideAreaRange={"日本周辺",35.2,134.5,27.5};
 unsigned rangeIndex=0;
 constexpr unsigned targetRange=std::size(ranges);
 constexpr unsigned wideRange=std::size(ranges)+1;
-bool mapPicker=false;
 MapRange viewport=ranges[0];
 constexpr double mapAspect=1.12;
 
@@ -685,7 +712,7 @@ MapOverlay pageMap(RegionalDisplay::Category category) {
 
 uint32_t displayColor(RegionalDisplay::Category category) {
     if (!view().count) return muted;
-    if (view().groupMember(selected,0).training) return muted;
+    if (useTrainingColors(view().groupMember(selected,0))) return muted;
     if (category) return categoryColor(category);
     uint32_t color=0;
     const auto members=view().groupSize(selected);
@@ -698,7 +725,7 @@ uint32_t displayColor(RegionalDisplay::Category category) {
 }
 
 void drawJapanMap() {
-    const bool training=view().count && view().groupMember(selected,0).training;
+    const bool subdued=view().count && useTrainingColors(view().groupMember(selected,0));
     const auto category=currentCategory();
     const bool sea=category.hazard==14;
     const uint32_t areaColor=displayColor(category);
@@ -752,7 +779,7 @@ void drawJapanMap() {
     }
     for (auto area:combined.details) {
         uint32_t stroke=areaColor;
-        if (!category && !training) {
+        if (!category && !subdued) {
             stroke=0;
             const auto size=view().groupSize(selected);
             for (unsigned i=0;i<size;++i) {
@@ -852,8 +879,8 @@ void drawReport() {
         lcd().drawLine(997,276,1047,226,green);
         lcd().fillCircle(1027,246,6,green);
         lcd().fillCircle(997,276,6,green);
-        centered(730,382,534,browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
-        const char *hint=browsing?"右上の「現在へ」で戻ります":off?"設定で通報種別を選択してください":
+        centered(730,382,534,demo?"試験電文の検証に失敗しました":browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
+        const char *hint=demo?"右上の「デモ終了」で戻ります":browsing?"右上の「現在へ」で戻ります":off?"設定で通報種別を選択してください":
             !seen?"GPSユニットの接続を確認してください":
             !rx.valid?"空の開けた場所で信号を待ってください":
             rx.mt43?"選択した種別の通報を待っています":"L1S 受信済み / MT43 待機中";
@@ -911,7 +938,10 @@ void drawReport() {
         lcd().drawFastHLine(746,656,502,rule);
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
-        if (browsing)
+        if (demo)
+            snprintf(s,sizeof s,"デモ %u/%u   MT43 %u/%u  CRC OK",selected+1,groups,
+                     demoReports.validFrames,unsigned(std::size(demoSentences)));
+        else if (browsing)
             snprintf(s,sizeof s,"履歴 %u/%u  J%02u  %s (%u回)",
                      selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
         else
@@ -926,6 +956,7 @@ void drawMapPicker() {
     label(24,20,"地図の表示範囲",ink,24);
     label(216,22,rangeIndex==1 && !gpsFix?"GPS測位までは全国を表示します":"選択した範囲を自動保存します",muted,20);
     drawJapanMap();
+    if (demo) label(576,22,"デモ中",amber,20);
     lcd().fillRoundRect(730,66,261,64,12,rangeIndex==targetRange?green:buttonBg);
     centered(730,86,261,"対象拡大",rangeIndex==targetRange?bg:ink);
     lcd().fillRoundRect(1003,66,261,64,12,rangeIndex==wideRange?green:buttonBg);
@@ -941,6 +972,8 @@ void drawMapPicker() {
 }
 
 void drawSettings() {
+    lcd().fillRoundRect(554,12,170,58,12,demo?amber:buttonBg);
+    centered(554,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber);
     const bool enabledUpdate=updateSound!=UpdateSound::Off;
     lcd().fillRoundRect(912,12,340,58,12,buttonBg);
     centered(912,29,340,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted);
@@ -952,7 +985,7 @@ void drawSettings() {
     centered(653,99,150,"試聴",alarmLevel?ink:muted);
     button(764,"地図の範囲",true);
     label(42,30,"表示する通報",ink,32);
-    label(286,38,"変更は自動保存されます",muted,20);
+    label(286,38,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
     char summary[48];
     snprintf(summary,sizeof summary,"%u / 12 種を表示",unsigned(__builtin_popcount(displayMask & allHazards)));
     label(42,101,summary,green);
@@ -1042,7 +1075,13 @@ void loop() {
             }
             dirty=true;
         } else if (settingsMode) {
-            if (touch.y>=12 && touch.y<70 && touch.x>=912 && touch.x<1252) {
+            if (touch.y>=12 && touch.y<70 && touch.x>=554 && touch.x<724) {
+                if (!demo) demoReports.load();
+                refreshLive(false);
+                demo=!demo;
+                browsing=settingsMode=false;
+                selectReport(0);
+            } else if (touch.y>=12 && touch.y<70 && touch.x>=912 && touch.x<1252) {
                 const auto mode=(static_cast<unsigned>(updateSound)+1)%std::size(updateLabels);
                 updateSound=static_cast<UpdateSound>(mode);
                 preferences.putUChar("updateSound",mode);
@@ -1050,7 +1089,7 @@ void loop() {
                 if (updateSound!=UpdateSound::Off) playUpdateSound();
             } else if (touch.y>=626 && touch.y<696 && touch.x>=1028) {
                 settingsMode=false;
-                refreshLive(true);
+                refreshLive(!demo);
                 if (browsing) selectReport(0);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
                 mapPicker=true;
@@ -1085,7 +1124,8 @@ void loop() {
             dirty=true;
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
             lastTurn=millis();
-            browsing=!browsing;
+            if (demo) demo=false;
+            else browsing=!browsing;
             selectReport(0);
             dirty=true;
         } else if (touch.y<62 && touch.x>=1162) {
@@ -1129,12 +1169,12 @@ void loop() {
         if (live.expire(now)) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
-    if (!mapPicker && !settingsMode && !browsing && visible.count && seconds && now-lastTurn>=seconds*1000u) {
+    if (!mapPicker && !settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
         if ((page+1)*rows<lines.size()) { ++page; dirty=true; }
         else {
-            const unsigned groups=visible.groupCount();
+            const unsigned groups=view().groupCount();
             unsigned next=(selected+1)%groups;
-            if (!visible.at(0).training && visible.groupMember(next,0).training) next=0;
+            if (!view().at(0).training && view().groupMember(next,0).training) next=0;
             if (next!=selected || page) selectReport(next);
         }
         lastTurn=now;

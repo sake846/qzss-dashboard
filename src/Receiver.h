@@ -393,6 +393,7 @@ public:
 class Receiver : public ReportList {
     Qzqsm::Parser parser;
     Qzqsm::Message msg;
+    QzssDcr::NankaiPages pending[2]{};
     static uint64_t issueGroupKey(const uint8_t *frame) {
         const unsigned month=QzssDcr::getBits(frame,21,4);
         const unsigned day=QzssDcr::getBits(frame,25,5);
@@ -412,7 +413,7 @@ public:
     unsigned sv = 0, mt = 0;
     uint32_t lastValid = 0, lastQsm = 0;
     // True only for a newly decoded bulletin.
-    bool feed(uint8_t byte, uint32_t now) {
+    bool feed(uint8_t byte, uint32_t now, time_t reference=0) {
         using namespace QzssDcr;
         auto result = parser.feed(byte, msg);
         if (result == Qzqsm::Result::None) return false;
@@ -444,7 +445,10 @@ public:
             }
         }
         std::string body;
-        if (!formatDcrMessage(frame, body) || body.empty()) {
+        const auto issued=issueTime(frame,reference);
+        auto *assembly=hazard==4?&pending[getBits(frame,14,3)==7]:nullptr;
+        if (!formatDcrMessage(frame, body, issued, assembly) || body.empty()) {
+            if (assembly && assembly->waiting) return false;
             ++failed;
             return false;
         }
@@ -455,7 +459,7 @@ public:
                   receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};
         std::memcpy(report.frame,frame,sizeof report.frame);
         report.started=now;
-        report.issued=issueTime(frame);
+        report.issued=issued;
         return true;
     }
 };

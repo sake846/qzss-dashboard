@@ -220,9 +220,9 @@ bool formatDcrJapaneseEventTime(const uint8_t *frame, unsigned firstBit, time_t 
     return length > 0 && static_cast<size_t>(length) < capacity;
 }
 
-bool findDcrReportEpoch(unsigned month, unsigned day, unsigned hour, unsigned minute, time_t &reportEpoch)
+bool findDcrReportEpoch(unsigned month, unsigned day, unsigned hour, unsigned minute, time_t &reportEpoch, time_t reference=0)
 {
-    const time_t now = static_cast<time_t>(receiverTime());
+    const time_t now = reference ? reference : receiverTime();
     if (!now)
         return false;
     const struct tm *nowUtcValue = gmtime(&now);
@@ -869,18 +869,10 @@ const char *dcrNankaiStatus(uint32_t code)
     return dcrName(DcrCode::InformationSerialCode, code, "区分不明");
 }
 
-bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
+bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, NankaiPages &pages)
 {
-    constexpr unsigned PAGE_BYTES = 18;
-    constexpr unsigned MAX_PAGES = 63;
-    struct NankaiPages {
-        uint64_t key = 0;
-        uint64_t received = 0;
-        uint32_t started = 0;
-        char text[MAX_PAGES][PAGE_BYTES];
-    };
-    static NankaiPages pending[2];
-    NankaiPages &pages = pending[training ? 1 : 0];
+    constexpr unsigned PAGE_BYTES = sizeof(pages.text[0]);
+    pages.waiting = false;
     const unsigned page = getBits(frame, 201, 6);
     const unsigned total = getBits(frame, 207, 6);
     if (!page || page > total)
@@ -894,15 +886,19 @@ bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
         pages.started = receiverMillis();
     }
     const uint64_t pageMask = uint64_t{1} << (page - 1);
-    if (pages.received & pageMask)
+    if (pages.received & pageMask) {
+        pages.waiting = true;
         return false;
+    }
     pages.received |= pageMask;
     for (unsigned i = 0; i < PAGE_BYTES; ++i)
         pages.text[page - 1][i] = static_cast<char>(getBits(frame, 57 + i * 8, 8));
-    if (pages.received != (uint64_t{1} << total) - 1)
+    if (pages.received != (uint64_t{1} << total) - 1) {
+        pages.waiting = true;
         return false;
+    }
 
-    static char text[MAX_PAGES * PAGE_BYTES + 1];
+    char text[sizeof(pages.text) + 1];
     size_t size = 0;
     for (unsigned i = 0; i < total; ++i) {
         const size_t bytes = strnlen(pages.text[i], PAGE_BYTES);
@@ -1235,21 +1231,20 @@ const char *dcrChatStatus(uint32_t hazard, uint32_t type)
 
 } // namespace
 
-time_t issueTime(const uint8_t *frame)
+time_t issueTime(const uint8_t *frame,time_t reference)
 {
     time_t issued=0;
     unsigned hour=getBits(frame,30,5), minute=getBits(frame,35,6);
     if (hour<24 && minute<60)
-        findDcrReportEpoch(getBits(frame,21,4),getBits(frame,25,5),hour,minute,issued);
+        findDcrReportEpoch(getBits(frame,21,4),getBits(frame,25,5),hour,minute,issued,reference);
     return issued;
 }
 
-bool formatDcrMessage(const uint8_t *frame, std::string &output)
+bool formatDcrMessage(const uint8_t *frame, std::string &output, time_t issued, NankaiPages *assembly)
 {
     const uint32_t hazard = getBits(frame, 17, 4);
     const uint32_t info = getBits(frame, 41, 2);
     const uint32_t classification = getBits(frame, 14, 3);
-    const bool training = classification == 7;
     const bool cancelled = info == 2;
     const DcrRegionalWarnings *regional = nullptr;
     switch (hazard) {
@@ -1274,9 +1269,8 @@ bool formatDcrMessage(const uint8_t *frame, std::string &output)
     const unsigned day = getBits(frame, 25, 5);
     const unsigned hour = getBits(frame, 30, 5);
     const unsigned minute = getBits(frame, 35, 6);
-    time_t issued = 0;
     char issuedText[40] = "発表時刻不明";
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59)
+    if (!issued && month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59)
         findDcrReportEpoch(month, day, hour, minute, issued);
 
     if (issued) {
@@ -1341,9 +1335,12 @@ bool formatDcrMessage(const uint8_t *frame, std::string &output)
     case 3:
         ok = appendDcrEarthquake(chat, frame, hazard, issued, cancelled);
         break;
-    case 4:
-        ok = appendDcrNankai(chat, frame, training);
+    case 4: {
+        // Standalone formatter calls retain their own state, separate from receivers.
+        static NankaiPages standalone[2];
+        ok = appendDcrNankai(chat, frame, assembly ? *assembly : standalone[classification==7]);
         break;
+    }
     case 5:
     case 6:
         ok = appendDcrTsunami(chat, frame, hazard, issued, cancelled);
