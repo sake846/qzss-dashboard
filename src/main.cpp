@@ -42,7 +42,7 @@ std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
 std::string issue;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
-constexpr int rows = 14;
+constexpr int rows = 16;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
@@ -523,7 +523,7 @@ void statusBar(uint32_t now) {
     centered(912,20,136,synced?s:"時刻待機",ink,24);
 
     lcd().fillRoundRect(1058,8,98,48,10,browsing?amber:buttonBg);
-    centered(1058,22,98,browsing?"履歴":"現在",browsing?bg:green,20);
+    centered(1058,22,98,browsing?"現在へ":"受信履歴",browsing?bg:green,20);
     lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
     centered(1168,22,96,"設定",ink,20);
 }
@@ -771,9 +771,42 @@ void navButton(int x,int w,const char *title,bool enabled,bool primary=false) {
     centered(x,661,w,title,enabled?(primary?bg:ink):0x688398,20);
 }
 
+enum class Move { previousGroup, nextGroup, previousPage, nextPage };
+
+bool availableMove(Move move) {
+    const unsigned groups=view().groupCount();
+    if (!groups) return false;
+    switch (move) {
+        case Move::previousGroup: return browsing?selected>0:groups>1;
+        case Move::nextGroup: return browsing?selected+1<groups:groups>1;
+        case Move::previousPage: return page>0;
+        case Move::nextPage: return (page+1)*rows<lines.size();
+    }
+    return false;
+}
+
+void navigate(Move move) {
+    if (!availableMove(move)) return;
+    lastTurn=millis();
+    const unsigned groups=view().groupCount();
+    switch (move) {
+        case Move::previousGroup: selectReport(selected?selected-1:groups-1); break;
+        case Move::nextGroup: selectReport((selected+1)%groups); break;
+        case Move::previousPage: --page; break;
+        case Move::nextPage: ++page; break;
+    }
+    dirty=true;
+}
+
+void advanceReport() {
+    if (availableMove(Move::nextPage)) navigate(Move::nextPage);
+    else if (!browsing && view().groupCount()==1 && page) selectReport(0);
+    else navigate(Move::nextGroup);
+}
+
 void drawReport() {
     drawJapanMap();
-    lcd().fillRoundRect(730,66,534,564,16,panel);
+    lcd().fillRoundRect(730,66,534,638,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
         const bool off=!browsing && !displayMask;
@@ -782,7 +815,7 @@ void drawReport() {
         lcd().fillCircle(1027,246,6,green);
         lcd().fillCircle(997,276,6,green);
         centered(730,382,534,browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
-        const char *hint=browsing?"右下の「現在」で戻ります":off?"設定で通報種別を選択してください":
+        const char *hint=browsing?"右上の「現在へ」で戻ります":off?"設定で通報種別を選択してください":
             !seen?"GPSユニットの接続を確認してください":
             !rx.valid?"空の開けた場所で信号を待ってください":
             rx.mt43?"選択した種別の通報を待っています":"L1S 受信済み / MT43 待機中";
@@ -837,7 +870,7 @@ void drawReport() {
                 centered(1098,y+4,152,line.stamp.c_str(),muted,20);
             } else label(x,y+4,line.text.c_str(),color,24);
         }
-        lcd().drawFastHLine(746,582,502,rule);
+        lcd().drawFastHLine(746,656,502,rule);
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (browsing)
@@ -845,15 +878,10 @@ void drawReport() {
                      selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
         else
             snprintf(s,sizeof s,"種別 %u/%u  J%02u  受信 %s",selected+1,groups,r.sv,stamp);
-        label(746,594,s,muted,20);
-        snprintf(s,sizeof s,"%u / %u 頁",page+1,unsigned((lines.size()+rows-1)/rows));
-        centered(1144,594,106,s,ink,20);
+        label(746,668,s,muted,20);
+        snprintf(s,sizeof s,"%u/%u ページ",page+1,unsigned((lines.size()+rows-1)/rows));
+        centered(1120,668,130,s,infoBlue,20);
     }
-    navButton(730,100,browsing?"＜ 新":"＜ 種別",browsing?selected>0:groups>1);
-    navButton(838,100,browsing?"古 ＞":"種別 ＞",browsing?selected+1<groups:groups>1);
-    navButton(946,94,"＜ 頁",page>0 && groups);
-    navButton(1048,94,"頁 ＞",groups && (page+1)*rows<lines.size(),true);
-    navButton(1150,114,browsing?"現在":"履歴",true,true);
 }
 
 void drawMapPicker() {
@@ -948,7 +976,16 @@ void loop() {
     if (gpsFix && millis()-lastFix>=fixTimeout) { gpsFix=false; dirty=true; }
     M5.update();
     auto touch=M5.Touch.getDetail();
-    if (touch.wasPressed()) {
+    const int dx=touch.distanceX(),dy=touch.distanceY();
+    const bool dashboard=!mapPicker && !settingsMode;
+    if (dashboard && touch.isPressed()) lastTurn=millis();
+    if (dashboard && touch.wasReleased() && touch.base_y>=62 &&
+        (abs(dx)>=64 || abs(dy)>=64)) {
+        if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextGroup:Move::previousGroup);
+        else if (abs(dy)*2>=abs(dx)*3) navigate(dy<0?Move::nextPage:Move::previousPage);
+    } else if (touch.wasReleased() && abs(dx)<=20 && abs(dy)<=20) {
+        touch.x=touch.base_x;
+        touch.y=touch.base_y;
         if (mapPicker) {
             if (touch.y>=628 && touch.x>=996) {
                 mapPicker=false;
@@ -1016,24 +1053,8 @@ void loop() {
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             dirty=true;
-        } else if (touch.y>=632 && touch.x>=722) {
-            lastTurn=millis();
-            const unsigned groups=view().groupCount();
-            if (touch.x<834) {
-                if (selected) selectReport(selected-1); else if (!browsing && groups) selectReport(groups-1);
-                dirty=true;
-            } else if (touch.x<942) {
-                if (selected+1<groups) selectReport(selected+1); else if (!browsing) selectReport(0);
-                dirty=true;
-            } else if (touch.x<1044) {
-                if (page) { --page; dirty=true; }
-            } else if (touch.x<1146) {
-                if ((page+1)*rows<lines.size()) { ++page; dirty=true; }
-            } else {
-                browsing=!browsing;
-                selectReport(0);
-                dirty=true;
-            }
+        } else if (touch.x>=730 && touch.x<1264 && touch.y>=66 && touch.y<704) {
+            advanceReport();
         }
     }
     unsigned mt43Before = rx.mt43;
