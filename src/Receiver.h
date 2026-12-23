@@ -8,6 +8,10 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+#include <algorithm>
+#include <iterator>
+#include "JmaAreas.h"
 
 struct MapOverlay {
     uint64_t prefectures = 0;
@@ -17,10 +21,25 @@ struct MapOverlay {
     double longitude = 0;
     bool hasCoordinate = false;
     uint8_t coordinateHazard = 0;
+    std::vector<const JmaAreas::Area *> details;
 };
 
 namespace MapOverlayBuilder {
 using Code = QzssDcrCodeTables::Id;
+
+inline bool addDetail(MapOverlay &overlay,unsigned hazard,unsigned code) {
+    const uint32_t key=hazard*10000000u+code;
+    const auto *end=std::end(JmaAreas::areas);
+    const auto *area=std::lower_bound(std::begin(JmaAreas::areas),end,key,
+        [](const auto &item,uint32_t value){return item.key<value;});
+    if (area==end || area->key!=key) return false;
+    auto &v=overlay.details;
+    if (std::find(v.begin(),v.end(),area)==v.end()) {
+        v.push_back(area);
+        ++overlay.regionCount;
+    }
+    return true;
+}
 
 inline void addPrefecture(MapOverlay &overlay, unsigned prefecture) {
     if (prefecture>=1 && prefecture<=47) overlay.prefectures |= uint64_t{1} << (prefecture-1);
@@ -59,6 +78,13 @@ inline uint64_t prefecturesForName(std::string_view name) {
     if (includes("沖縄")) mask|=uint64_t{1}<<46;
     if (includes("伊豆諸島") || includes("小笠原")) mask|=uint64_t{1}<<12;
     if (includes("陸奥湾")) mask|=uint64_t{1}<<1;
+    if (includes("オホーツク海沿岸")) mask|=uint64_t{1};
+    if (includes("伊勢・三河湾")) mask|=uint64_t{1}<<23;
+    if (includes("淡路島")) mask|=uint64_t{1}<<27;
+    if (includes("隠岐")) mask|=uint64_t{1}<<31;
+    if (includes("有明・八代海")) for (unsigned p=40;p<=43;++p) mask|=uint64_t{1}<<(p-1);
+    if (includes("壱岐・対馬")) mask|=uint64_t{1}<<41;
+    if (includes("種子島") || includes("薩南諸島")) mask|=uint64_t{1}<<45;
     if (includes("東京湾")) { mask|=uint64_t{1}<<11; mask|=uint64_t{1}<<12; mask|=uint64_t{1}<<13; }
     if (includes("九十九里") || includes("外房") || includes("内房") || includes("房総")) mask|=uint64_t{1}<<11;
     if (includes("相模湾") || includes("三浦半島")) mask|=uint64_t{1}<<13;
@@ -96,7 +122,10 @@ inline void addNameRegion(MapOverlay &overlay, std::string_view name) {
 
 inline void addRegionCode(MapOverlay &overlay, Code table, uint64_t code) {
     if (!code) return;
+    if (table==Code::WeatherForecastRegion && addDetail(overlay,10,code)) return;
+    if (table==Code::TsunamiForecastRegion && addDetail(overlay,5,code)) return;
     if (table==Code::LocalGovernment) {
+        if (addDetail(overlay,8,code)) return;
         ++overlay.regionCount;
         const unsigned prefecture=static_cast<unsigned>(code/100000ULL);
         if (prefecture>=1 && prefecture<=47) addPrefecture(overlay,prefecture);
@@ -115,6 +144,7 @@ inline void addRegionCode(MapOverlay &overlay, Code table, uint64_t code) {
 }
 
 inline void addEewRegion(MapOverlay &overlay, unsigned code) {
+    if (addDetail(overlay,1,code)) return;
     ++overlay.regionCount;
     if (code>=1 && code<=4) addPrefecture(overlay,1);
     else if (code>=5 && code<=16) addPrefecture(overlay,code-3);
@@ -142,6 +172,7 @@ inline void addEewRegion(MapOverlay &overlay, unsigned code) {
 
 inline void addMarineRegion(MapOverlay &overlay, uint64_t code) {
     if (!code) return;
+    if (addDetail(overlay,14,code)) return;
     ++overlay.regionCount;
     const uint64_t before=overlay.prefectures;
     if (const char *name=QzssDcrCodeTables::lookup(Code::MarineForecastRegion,code,nullptr,0))
@@ -327,6 +358,11 @@ public:
             const auto &map=at(i).map;
             if (at(i).groupKey!=key) continue;
             combined.prefectures|=map.prefectures;
+            for (auto area:map.details) {
+                auto &v=combined.details;
+                if (std::find(v.begin(),v.end(),area)==v.end()) v.push_back(area);
+                else --combined.regionCount;
+            }
             combined.regionCount=static_cast<uint16_t>(combined.regionCount+map.regionCount);
             combined.regionsOutsideJapan=static_cast<uint16_t>(combined.regionsOutsideJapan+map.regionsOutsideJapan);
             if (!combined.hasCoordinate && map.hasCoordinate) {

@@ -1,0 +1,114 @@
+"""Build the offline DCR overlay from JMA GIS archives (Python, pyshp, numpy, shapely)."""
+from pathlib import Path
+from io import BytesIO
+from urllib.request import urlretrieve
+from zipfile import ZipFile
+import struct
+import sys
+
+cache = Path(".pio")
+cache.mkdir(exist_ok=True)
+sys.path.insert(0, str(cache / "gis_lib"))
+import numpy as np
+import shapefile
+from shapely import LineString
+
+sources = {
+    "20190125_AreaForecastLocalEEW": 1,
+    "20190125_AreaForecastEEW": 1,
+    "20240520_AreaTsunami": 5,
+    "20241226_AreaInformationCity_volcano": 8,
+    "20190125_AreaForecastLocalM_prefecture": 10,
+    "20190125_AreaForecastLocalM_1saibun": 10,
+    "20190125_AreaMarineAJ": 14,
+}
+areas = {}
+for name, hazard in sources.items():
+    path = cache / (name + ".zip")
+    if not path.exists():
+        urlretrieve("https://www.data.jma.go.jp/developer/gis/" + name + "_GIS.zip", path)
+    with ZipFile(path) as archive:
+        dbf = next(n for n in archive.namelist() if n.endswith(".dbf"))
+        records = shapefile.Reader(dbf=BytesIO(archive.read(dbf))).records()
+        data = archive.read(dbf[:-3] + "shp")
+    # Read multipart XY arrays directly to avoid millions of Python point objects.
+    offset = 100
+    eew = sorted(int(r[0]) for r in records) if hazard == 1 else []
+    for record in records:
+        start = offset + 8
+        offset = start + 2 * struct.unpack_from(">I", data, offset + 4)[0]
+        if not record[0].isdigit():
+            continue
+        code = int(record[0])
+        if hazard == 1:
+            code = eew.index(code) + (1 if code < 9900 else 57)
+        if "1saibun" in name and code not in (130010,130020,130030,130040):
+            continue
+        if struct.unpack_from("<I", data, start)[0] not in (3,5):
+            raise ValueError(name)
+        parts, count = struct.unpack_from("<2I", data, start + 36)
+        indices = np.frombuffer(data, "<i4", parts, start+44).tolist() + [count]
+        xy = np.frombuffer(data, "<f8", count*2, start+44+parts*4).reshape(-1,2)
+        paths = []
+        tolerance = 0.003 if hazard == 8 else 0.012
+        for a,b in zip(indices,indices[1:]):
+            points = xy[a:b]
+            if len(points)<2:
+                continue
+            size = max(np.ptp(points, axis=0))
+            if size < tolerance and parts > 1:
+                continue
+            line = LineString(points).simplify(min(size/6,tolerance), preserve_topology=False)
+            coords = np.rint(np.asarray(line.coords)*1000).astype(int)
+            if len(coords)>=2:
+                paths.append(coords)
+        if not paths:
+            paths = [np.rint(xy[:1]*1000).astype(int)]
+        areas.setdefault((hazard,code),[]).extend(paths)
+    print(name, len(records), flush=True)
+
+# Additional DCR codes that designate a union of several JMA areas.
+for code, children in {
+    12000:[12010,12020],14100:[14010,14020],15000:[15010,15020],
+    16000:[16010,16020,16030],16100:[16010,16020],17000:[17010,17020],
+    460000:[460040,460100]
+}.items():
+    areas[10,code]=[p for child in children for p in areas[10,child]]
+for code, children in {
+    191:[100,101,102],192:[110,111],281:[200,201,202],291:[201,210,220,250],
+    292:[200,230,240],481:[310,311,312],482:[312,330],483:[340,341],
+    484:[360,361],485:[390,391],486:[391,400],491:[300,310,311,312,330],
+    492:[320,321],493:[340,341,350,360,361,370],494:[380,390,391,400],
+    681:[520,521,522],682:[550,551],683:[600,601],691:[522,530,580,610],
+    692:[500,520,540,550,551],693:[510,521,560,570,590,601,701,710,750],
+    781:[700,701],782:[710,711,712],783:[712,720],784:[712,730,731],
+    785:[712,740],786:[750,751],787:[770,771,772,773],
+    791:[750,751,760,770],792:[711,712,720,730,731,740,773],
+    793:[771,772],891:[800,801,802]
+}.items():
+    if (5,code) not in areas:
+        areas[5,code]=[p for child in children for p in areas[5,child]]
+
+with open("src/JmaAreas.h","w",encoding="utf8") as out:
+    out.write("""// Simplified from Japan Meteorological Agency GIS data. See README.md and tools/generate_areas.py.
+#pragma once
+#include <cstdint>
+namespace JmaAreas {
+struct Area { uint32_t key, start, end; };
+inline constexpr int16_t paths[] = {
+""")
+    index = []
+    pos = 0
+    for (hazard,code), paths in sorted(areas.items()):
+        start = pos
+        for path in paths:
+            values = (path-[136000,35000]).flatten()
+            assert len(path)<32768 and abs(values).max()<32768
+            out.write(str(len(path))+","+",".join(map(str,values)) + ",\n")
+            pos += 1 + len(values)
+        index.append((hazard*10000000+code,start,pos))
+    out.write("};\ninline constexpr Area areas[] = {\n")
+    for row in index:
+        out.write("{%d,%d,%d},\n"%row)
+    out.write("};\n}\n")
+print(len(index), "areas,",pos*2,"bytes of paths")
