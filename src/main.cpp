@@ -9,6 +9,7 @@
 #include "LiveReports.h"
 #include "RegionalDisplay.h"
 #include "JapanMapData.h"
+#include "SurroundingMapData.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -44,7 +45,7 @@ constexpr int rows = 10;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
-constexpr uint32_t warningRed=0xff5252, advisoryGold=0xf8b500, clearGreen=0x82c7a5;
+constexpr uint32_t warningRed=0xff8c1a, advisoryGold=0xffe033, clearGreen=0x82c7a5;
 
 uint32_t categoryColor(RegionalDisplay::Category c) {
     if (c.cleared || c.cancelled) return clearGreen;
@@ -388,7 +389,7 @@ void selectReport(unsigned index) {
     issue.clear();
     dirty=true;
     if (!view().count) return;
-    lcd().setFont(&fonts::lgfxJapanGothic_32);
+    lcd().setFont(&fonts::lgfxJapanGothic_24);
     const unsigned members=view().groupSize(index);
     for (unsigned i=0;i<members;++i) {
         const auto &r=view().groupMember(index,i);
@@ -513,8 +514,10 @@ constexpr MapRange ranges[]={
     {"中国",34.8,132.8,4.2}, {"四国",33.65,133.5,3.2},
     {"九州",32.3,130.5,6.1}, {"沖縄・奄美",26.55,127.2,8.3}
 };
+constexpr MapRange wideAreaRange={"日本周辺",35.2,134.8,26.5};
 unsigned rangeIndex=0;
 constexpr unsigned targetRange=std::size(ranges);
+constexpr unsigned wideRange=std::size(ranges)+1;
 bool mapPicker=false;
 MapRange viewport=ranges[0];
 constexpr double mapAspect=1.12;
@@ -535,9 +538,9 @@ void visitArea(const JmaAreas::Area &area,Visit visit) {
 
 void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
     constexpr double padding=18.0;
-    const double unit=viewport.height/302.0;
-    const double halfLat=(151-padding)*unit;
-    const double halfLon=(218-padding)*unit/mapAspect;
+    const double unit=viewport.height/446.0;
+    const double halfLat=(223-padding)*unit;
+    const double halfLon=(230-padding)*unit/mapAspect;
     viewport.lon=mapLongitude(viewport.lon);
     double south=viewport.lat-halfLat, north=viewport.lat+halfLat;
     double west=viewport.lon-halfLon, east=viewport.lon+halfLon;
@@ -578,21 +581,21 @@ void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
         }
     }
     if (!changed) return;
-    const double height=302.0*std::fmax((north-south)/(302-2*padding),
-                                      (east-west)*mapAspect/(436-2*padding));
+    const double height=446.0*std::fmax((north-south)/(446-2*padding),
+                                      (east-west)*mapAspect/(460-2*padding));
     viewport={focus?"対象拡大":"自動調整",(south+north)/2,(west+east)/2,std::fmax(height,0.25)};
 }
 
 void mapPoint(double latitude, double longitude, int &x, int &y) {
-    const double scale=302.0/viewport.height;
+    const double scale=446.0/viewport.height;
     x=268+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
-    y=363-int(std::lround((latitude-viewport.lat)*scale));
+    y=375-int(std::lround((latitude-viewport.lat)*scale));
 }
 
 bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
-    return x>=50 && x<486 && y>=212 && y<514;
+    return x>=38 && x<498 && y>=152 && y<598;
 }
 
 void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
@@ -655,33 +658,25 @@ void drawJapanMap() {
     }
     lcd().fillRoundRect(28,142,480,466,18,panel);
     const bool focus=rangeIndex==targetRange;
-    viewport=ranges[focus?0:rangeIndex];
+    viewport=rangeIndex==wideRange?wideAreaRange:ranges[focus?0:rangeIndex];
     if (rangeIndex==1) {
         if (gpsFix) { viewport.lat=gpsLatitude; viewport.lon=gpsLongitude; }
         else viewport=ranges[0];
     }
     if ((!mapPicker || focus) && view().count) fitReportTargets(focus,category?&combined:nullptr);
-    lcd().fillRoundRect(44,152,192,44,10,buttonBg);
-    label(56,163,viewport.name,ink);
-    label(202,163,"＞",green);
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
-    unsigned prefectureCount=0;
-    if (overlay) for (unsigned p=0;p<47;++p) prefectureCount+=(overlay->prefectures>>p)&1;
-    char regionSummary[72];
-    if (overlay && overlay->regionsOutsideJapan)
-        snprintf(regionSummary,sizeof regionSummary,"対象 %u / 地図外 %u",overlay->regionCount,overlay->regionsOutsideJapan);
-    else if (!combined.details.empty())
-        snprintf(regionSummary,sizeof regionSummary,"対象 %u区域",combined.regionCount);
-    else snprintf(regionSummary,sizeof regionSummary,"対象 %u地域 / %u県",overlay?overlay->regionCount:0,prefectureCount);
-    label(250,166,regionSummary,overlay && overlay->regionCount?areaColor:muted,20);
-    lcd().drawFastHLine(50,205,436,rule);
-    for (int x=68;x<480;x+=40) lcd().drawFastVLine(x,212,302,0x173447);
-    for (int y=232;y<514;y+=40) lcd().drawFastHLine(50,y,436,0x173447);
-    lcd().fillTriangle(76,223,68,248,76,243,ink);
-    lcd().fillTriangle(76,223,84,248,76,243,muted);
-    label(69,253,"N",muted,20);
-    lcd().drawFastHLine(50,521,436,rule);
-    lcd().setClipRect(50,212,436,302);
+    lcd().setClipRect(38,152,460,446);
+    for (const auto &ring : SurroundingMapData::rings) {
+        if (ring.count<2) continue;
+        for (unsigned i=1; i<ring.count; ++i) {
+            const auto &a=SurroundingMapData::points[ring.start+i-1];
+            const auto &b=SurroundingMapData::points[ring.start+i];
+            int x1,y1,x2,y2;
+            mapPoint(a.lat,a.lon,x1,y1);
+            mapPoint(b.lat,b.lon,x2,y2);
+            lcd().drawLine(x1,y1,x2,y2,0x3d6375);
+        }
+    }
     for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
         for (unsigned i=1; i<ring.count; ++i) {
@@ -730,25 +725,16 @@ void drawJapanMap() {
     }
 
     lcd().clearClipRect();
-    lcd().fillCircle(60,541,5,green);
-    label(72,531,gpsFix?(insideJapanMap(gpsLatitude,gpsLongitude)?"GPS 現在地":"GPS 範囲外"):"GPS 測位待ち",gpsFix?green:muted,20);
-    lcd().drawFastHLine(215,541,22,areaColor);
-    label(245,531,sea?"対象海域":"対象地域",overlay && overlay->regionCount?areaColor:muted,20);
+    lcd().fillTriangle(64,163,56,188,64,183,ink);
+    lcd().fillTriangle(64,163,72,188,64,183,muted);
+    label(57,193,"N",muted,20);
     if (hasCoordinate) {
-        lcd().fillCircle(390,541,5,pointColor);
-        label(402,531,coordinateCount>1?"座標":overlay->coordinateHazard==12?"台風":"震源",pointColor,20);
-    }
-    char coordinates[90];
-    if (gpsFix) {
-        snprintf(coordinates,sizeof coordinates,"GPS %+.4f, %+.4f",gpsLatitude,gpsLongitude);
-        label(50,554,coordinates,muted,20);
-    }
-    if (hasCoordinate) {
+        char coordinates[90];
         if (coordinateCount>1)
             snprintf(coordinates,sizeof coordinates,"座標 %+.4f, %+.4f ほか%u件",overlay->latitude,overlay->longitude,coordinateCount-1);
         else
             snprintf(coordinates,sizeof coordinates,"%s %+.4f, %+.4f",overlay->coordinateHazard==12?"台風中心":"震源",overlay->latitude,overlay->longitude);
-        label(50,578,coordinates,pointColor,20);
+        label(48,574,coordinates,pointColor,20);
     }
 }
 
@@ -797,11 +783,11 @@ void drawReport() {
             const int x=line.title?552:line.color?572:566;
             const uint32_t color=line.title?(line.color?line.color:accent):line.color && line.stamp.empty() && !category?line.color:ink;
             if (!line.title && !line.stamp.empty()) {
-                lcd().setFont(&fonts::lgfxJapanGothic_32);
-                const int size=lcd().textWidth(line.text.c_str())>459?24:32;
-                label(x,y+(32-size)/2,line.text.c_str(),color,size);
+                lcd().setFont(&fonts::lgfxJapanGothic_24);
+                const int size=lcd().textWidth(line.text.c_str())>459?20:24;
+                label(x,y+4+(24-size)/2,line.text.c_str(),color,size);
                 centered(1036,y+6,198,line.stamp.c_str(),muted,20);
-            } else label(x,y,line.text.c_str(),color,32);
+            } else label(x,y+4,line.text.c_str(),color,24);
         }
         lcd().drawFastHLine(552,566,676,rule);
         char stamp[24]="未同期";
@@ -834,6 +820,8 @@ void drawMapPicker() {
     }
     lcd().fillRoundRect(534,54,348,68,14,rangeIndex==targetRange?green:buttonBg);
     centered(534,76,348,"対象拡大",rangeIndex==targetRange?bg:ink);
+    lcd().fillRoundRect(898,54,348,68,14,rangeIndex==wideRange?green:buttonBg);
+    centered(898,76,348,wideAreaRange.name,rangeIndex==wideRange?bg:ink);
     label(42,648,"「対象拡大」は通報の対象区域に合わせて地図を拡大します",muted,20);
     button(1028,"完了",true,true);
 }
@@ -901,7 +889,7 @@ void setup() {
     alarmLevel=preferences.getUChar("alarm",2);
     if (alarmLevel>=std::size(alarmVolumes)) alarmLevel=2;
     rangeIndex=preferences.getUChar("mapRange",0);
-    if (rangeIndex>targetRange) rangeIndex=0;
+    if (rangeIndex>wideRange) rangeIndex=0;
     displayMask=preferences.getUShort("display",allHazards);
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
@@ -919,6 +907,9 @@ void loop() {
                 lastTurn=millis();
             } else if (touch.x>=534 && touch.x<882 && touch.y>=54 && touch.y<122) {
                 rangeIndex=targetRange;
+                preferences.putUChar("mapRange",rangeIndex);
+            } else if (touch.x>=898 && touch.x<1246 && touch.y>=54 && touch.y<122) {
+                rangeIndex=wideRange;
                 preferences.putUChar("mapRange",rangeIndex);
             } else if (touch.x>=534 && touch.y>=142) {
                 int dx=touch.x-534, dy=touch.y-142;
