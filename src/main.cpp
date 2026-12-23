@@ -36,6 +36,7 @@ struct TextLine {
     uint32_t color=0;
     std::string stamp{};
     RegionalDisplay::Category category{};
+    std::string right{};
 };
 std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
@@ -349,6 +350,18 @@ void finishPage() {
     while (lines.size()%rows) lines.push_back({"",false});
 }
 
+constexpr int marineColumnWidth=228;
+
+// RegionalDisplay::order keeps repeated reports for each region together.
+unsigned regionCount(RegionalDisplay::Category category) {
+    unsigned count=0,previous=0;
+    for (const auto &w:warnings) if (w.category==category && w.region!=previous) {
+        previous=w.region;
+        ++count;
+    }
+    return count;
+}
+
 void appendRegionalLines(bool training,unsigned hazard) {
     using Table=QzssDcrCodeTables::Id;
     RegionalDisplay::order(warnings);
@@ -356,20 +369,33 @@ void appendRegionalLines(bool training,unsigned hazard) {
         [](const auto &w){return w.header!=issue;});
     RegionalDisplay::Category prev{};
     const bool weather=hazard==10;
+    bool twoColumns=false,canPair=false;
+    lcd().setFont(&fonts::lgfxJapanGothicP_20);
     for (const auto &w:warnings) {
         if (w.category.hazard!=hazard) continue;
         const uint32_t color=training?muted:categoryColor(w.category);
+        std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
+        if (w.status==1) text+="（訂正）";
+        if (w.status==2) text+="（取消）";
+        if (prev!=w.category)
+            twoColumns=!weather && !mixedTimes && regionCount(w.category)>rows-1;
+        const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
+        // Fill the last row's second column before starting a new page.
+        if (compact && canPair && prev==w.category) {
+            lines.back().right=std::move(text);
+            canPair=false;
+            continue;
+        }
+        canPair=compact;
         if (prev!=w.category || lines.size()%rows==0) {
             finishPage();
             auto heading=RegionalDisplay::name(weather?Table::WeatherRelatedDisasterSubCategory:Table::MarineWarningCode,w.category.code);
-            if (weather && w.category.cleared) heading+="（解除）";
+            if (w.category.cancelled) heading+="（取消）";
+            else if (weather && w.category.cleared) heading+="（解除）";
             if (prev==w.category) heading+="（続き）";
             lines.push_back({heading,true,color,w.header,w.category});
             prev=w.category;
         }
-        std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
-        if (w.status==1) text+="（訂正）";
-        if (w.status==2) text+="（取消）";
         std::string stamp;
         if (mixedTimes) {
             const auto end=w.header.find("】 ");
@@ -378,6 +404,7 @@ void appendRegionalLines(bool training,unsigned hazard) {
         }
         lines.push_back({text,false,color,stamp});
     }
+    lcd().setFont(&fonts::lgfxJapanGothic_24);
 }
 
 void selectReport(unsigned index) {
@@ -768,25 +795,45 @@ void drawReport() {
         lcd().fillRoundRect(746,80,5,28,2,accent);
         label(760,84,category?lines[page*rows].stamp.c_str():issue.c_str(),accent,20);
         if (category) {
-            unsigned count=0,previous=0;
-            for (const auto &w:warnings) if (w.category==category && w.region!=previous) {
-                previous=w.region;
-                ++count;
-            }
-            snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",count);
+            snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",regionCount(category));
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
         centered(1148,84,102,s,muted,20);
-        lcd().drawFastHLine(746,118,502,rule);
-        for (unsigned i=0;i<rows && page*rows+i<lines.size();++i) {
+        if (category) {
+            const auto &heading=lines[page*rows].text;
+            lcd().fillRoundRect(746,118,502,54,10,accent);
+            lcd().setFont(&fonts::lgfxJapanGothic_32);
+            int size=32;
+            if (lcd().textWidth(heading.c_str())>486) {
+                lcd().setFont(&fonts::lgfxJapanGothic_24);
+                size=lcd().textWidth(heading.c_str())<=486?24:20;
+            }
+            centered(746,145-size/2,502,heading.c_str(),bg,size);
+        } else lcd().drawFastHLine(746,118,502,rule);
+        for (unsigned i=category?1:0;i<rows && page*rows+i<lines.size();++i) {
             const auto &line=lines[page*rows+i];
-            const int y=128+i*32;
+            const int y=category?180+(i-1)*30:128+i*32;
+            if (!line.right.empty()) {
+                auto drawArea=[&](int x,const std::string &name) {
+                    lcd().fillCircle(x+8,y+15,4,line.color);
+                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    const int size=lcd().textWidth(name.c_str())<=marineColumnWidth?24:20;
+                    label(x+20,y+(30-size)/2,name.c_str(),ink,size);
+                };
+                drawArea(746,line.text);
+                drawArea(1000,line.right);
+                continue;
+            }
             if (line.color && !line.title) lcd().fillCircle(754,y+14,4,line.color);
             const int x=line.title?746:line.color?766:760;
             const uint32_t color=line.title?(line.color?line.color:accent):line.color && line.stamp.empty() && !category?line.color:ink;
             if (!line.title && !line.stamp.empty()) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
                 const int size=lcd().textWidth(line.text.c_str())>332?20:24;
+                if (size==20) lcd().setFont(&fonts::lgfxJapanGothicP_20);
+                const int width=lcd().textWidth(line.text.c_str());
+                if (width>332) lcd().setTextSize(332.0f/width,1.0f);
                 label(x,y+4+(24-size)/2,line.text.c_str(),color,size);
+                if (width>332) lcd().setTextSize(1.0f);
                 centered(1098,y+4,152,line.stamp.c_str(),muted,20);
             } else label(x,y+4,line.text.c_str(),color,24);
         }

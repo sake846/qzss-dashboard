@@ -55,13 +55,19 @@ for feature in data["features"]:
         simplified = poly.simplify(0.05, preserve_topology=True)
         if simplified.is_empty or simplified.geom_type != "Polygon":
             continue
-        coords = list(simplified.exterior.coords)
-        if len(coords) < 4:
-            continue
-        if len(points) + len(coords) > 65535:
-            raise RuntimeError("Too many points for uint16_t index")
-        rings.append((len(points), len(coords)))
-        points.extend(coords)
+        # Clipping closes land polygons along the box. Only export coastline
+        # segments, keeping each open path separate so the renderer won't join them.
+        coast = simplified.exterior
+        if coast.intersects(bbox.boundary):
+            coast = coast.difference(bbox.boundary)
+        for path in getattr(coast, "geoms", [coast]):
+            coords = list(path.coords)
+            if len(coords) < 2:
+                continue
+            if len(points) + len(coords) > 65535:
+                raise RuntimeError("Too many points for uint16_t index")
+            rings.append((len(points), len(coords)))
+            points.extend(coords)
 
 point_rows = "\n".join(f"    {{{lon:.5f}f, {lat:.5f}f}}," for lon, lat in points)
 ring_rows = "\n".join(f"    {{{start}, {count}}}," for start, count in rings)
