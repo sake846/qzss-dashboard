@@ -551,12 +551,19 @@ double mapLongitude(double lon) {
 }
 
 template<class Visit>
-void visitArea(const JmaAreas::Area &area,Visit visit) {
+void visitAreaPoints(const JmaAreas::Area &area,Visit visit) {
     for (auto i=area.start;i<area.end;) {
         const int count=JmaAreas::paths[i++];
         for (int j=0;j<count;++j,i+=2)
-            visit(35.0+JmaAreas::paths[i+1]*0.001,136.0+JmaAreas::paths[i]*0.001,j==0);
+            visit(JmaAreas::paths[i],JmaAreas::paths[i+1],j==0);
     }
+}
+
+template<class Visit>
+void visitArea(const JmaAreas::Area &area,Visit visit) {
+    visitAreaPoints(area,[&](int x,int y,bool first) {
+        visit(35.0+y*0.001,136.0+x*0.001,first);
+    });
 }
 
 void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
@@ -604,8 +611,12 @@ void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
         }
     }
     if (!changed) return;
-    const double height=622.0*std::fmax((north-south)/(622-2*padding),
-                                      (east-west)*mapAspect/(684-2*padding));
+    // Only include GPS once the report has triggered automatic fitting.
+    // Keep the crosshair clear of the north arrow and the coordinate label.
+    if (gpsFix) include(gpsLatitude,gpsLongitude);
+    const double margin=gpsFix?50.0:padding;
+    const double height=622.0*std::fmax((north-south)/(622-2*margin),
+                                      (east-west)*mapAspect/(684-2*margin));
     viewport={focus?"対象拡大":"自動調整",(south+north)/2,(west+east)/2,std::fmax(height,0.25)};
 }
 
@@ -619,6 +630,32 @@ bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
     return x>=24 && x<708 && y>=74 && y<696;
+}
+
+void drawMunicipalBoundaries() {
+    // Use the final zoom, including changes made to fit the report targets.
+    if (viewport.height>4.0) return;
+    // Reject off-screen segments in the JMA data's native millidegrees.
+    const int cx=std::lround((mapLongitude(viewport.lon)-136.0)*1000);
+    const int cy=std::lround((viewport.lat-35.0)*1000);
+    const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
+    const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
+    for (const auto &area:JmaAreas::areas) {
+        // Hazard 8 contains the municipal polygons used for volcanic reports.
+        if (area.key/10000000!=8) continue;
+        int prevX=0,prevY=0;
+        visitAreaPoints(area,[&](int x,int y,bool first) {
+            if (!first && std::max(x,prevX)>=cx-halfWidth && std::min(x,prevX)<=cx+halfWidth &&
+                          std::max(y,prevY)>=cy-halfHeight && std::min(y,prevY)<=cy+halfHeight) {
+                int x1,y1,x2,y2;
+                mapPoint(35.0+prevY*0.001,136.0+prevX*0.001,x1,y1);
+                mapPoint(35.0+y*0.001,136.0+x*0.001,x2,y2);
+                if (x1!=x2 || y1!=y2) lcd().drawLine(x1,y1,x2,y2,0x2d4b5e);
+            }
+            prevX=x;
+            prevY=y;
+        });
+    }
 }
 
 void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
@@ -700,6 +737,7 @@ void drawJapanMap() {
             lcd().drawLine(x1,y1,x2,y2,0x3d6375);
         }
     }
+    drawMunicipalBoundaries();
     for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
         for (unsigned i=1; i<ring.count; ++i) {
@@ -898,7 +936,7 @@ void drawMapPicker() {
         lcd().fillRoundRect(x,y,261,64,12,chosen?green:buttonBg);
         centered(x,y+20,261,ranges[i].name,chosen?bg:ink);
     }
-    label(736,586,"「対象拡大」は対象区域に合わせて拡大します",muted,20);
+    label(736,586,"「対象拡大」は対象と現在地を一緒に表示します",muted,20);
     navButton(1003,261,"完了",true,true);
 }
 
