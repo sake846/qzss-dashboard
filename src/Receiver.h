@@ -351,12 +351,12 @@ public:
         return total;
     }
 
-    MapOverlay groupMap(unsigned groupIndex) const {
+    MapOverlay groupMap(unsigned groupIndex,bool excludeRegional=false) const {
         const uint64_t key=groupKey(groupIndex);
         MapOverlay combined;
         for (unsigned i=0;i<count;++i) {
             const auto &map=at(i).map;
-            if (at(i).groupKey!=key) continue;
+            if (at(i).groupKey!=key || (excludeRegional && (at(i).hazard==14 || at(i).hazard==10))) continue;
             combined.prefectures|=map.prefectures;
             for (auto area:map.details) {
                 auto &v=combined.details;

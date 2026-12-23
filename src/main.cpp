@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <vector>
 #include "LiveReports.h"
+#include "RegionalDisplay.h"
 #include "JapanMapData.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
@@ -28,13 +29,55 @@ unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
 double gpsLatitude = 0, gpsLongitude = 0;
 uint32_t lastByte, lastConfig, lastDraw;
-struct TextLine { std::string text; bool title; };
+struct TextLine {
+    std::string text;
+    bool title;
+    uint32_t color=0;
+    std::string stamp{};
+    RegionalDisplay::Category category{};
+};
+std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
 std::string issue;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
 constexpr int rows = 10;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
+constexpr uint32_t warningRed=0xff5252, advisoryGold=0xf8b500, clearGreen=0x82c7a5;
+
+uint32_t categoryColor(RegionalDisplay::Category c) {
+    if (c.cleared || c.cancelled) return clearGreen;
+    const auto code=c.code;
+    if (c.hazard==10) {
+        if (code>=1 && code<=7) return warningRed;
+        if (code==21 || code==22 || code==23) return advisoryGold;
+        return amber;
+    }
+    // All named MT43 marine warnings, including wind and fog, are warnings.
+    if ((code>=10 && code<=12) || (code>=20 && code<=23)) return warningRed;
+    return muted;
+}
+
+uint32_t reportColor(const Report &r,unsigned region=0) {
+    using QzssDcr::getBits;
+    if (r.training) return muted;
+    const auto *f=r.frame;
+    if (getBits(f,41,2)==2) return clearGreen;
+    if (r.hazard==5) {
+        const auto code=getBits(f,80,4);
+        if (code==1 || code==2) return clearGreen;
+        if ((code>=3 && code<=5) || code==15) return warningRed;
+    }
+    if (r.hazard==10) {
+        if (getBits(f,53,3)==2) return clearGreen;
+        for (unsigned i=0;i<6;++i) {
+            const auto area=getBits(f,61+i*24,19);
+            const auto code=getBits(f,56+i*24,5);
+            if (area && (!region || area==region) && code>=1 && code<=6) return warningRed;
+        }
+    }
+    return 0;
+}
 constexpr uint16_t allHazards = (1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|
                                 (1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<14);
 struct FilterOption { uint8_t hazard; const char *label; };
@@ -236,18 +279,75 @@ void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
     label(x+(w-lcd().textWidth(text))/2,y,text,color,size);
 }
 
+RegionalDisplay::Category currentCategory() {
+    const auto first=page*rows;
+    return first<lines.size()?lines[first].category:RegionalDisplay::Category{};
+}
+
+void finishPage() {
+    while (lines.size()%rows) lines.push_back({"",false});
+}
+
+void appendRegionalLines(bool training,unsigned hazard) {
+    using Table=QzssDcrCodeTables::Id;
+    RegionalDisplay::order(warnings);
+    const bool mixedTimes=std::any_of(warnings.begin(),warnings.end(),
+        [](const auto &w){return w.header!=issue;});
+    RegionalDisplay::Category prev{};
+    const bool weather=hazard==10;
+    for (const auto &w:warnings) {
+        if (w.category.hazard!=hazard) continue;
+        const uint32_t color=training?muted:categoryColor(w.category);
+        if (prev!=w.category || lines.size()%rows==0) {
+            finishPage();
+            auto heading=RegionalDisplay::name(weather?Table::WeatherRelatedDisasterSubCategory:Table::MarineWarningCode,w.category.code);
+            if (weather && w.category.cleared) heading+="（解除）";
+            if (prev==w.category) heading+="（続き）";
+            lines.push_back({heading,true,color,w.header,w.category});
+            prev=w.category;
+        }
+        std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
+        if (w.status==1) text+="（訂正）";
+        if (w.status==2) text+="（取消）";
+        std::string stamp;
+        if (mixedTimes) {
+            const auto end=w.header.find("】 ");
+            stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
+            if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
+        }
+        lines.push_back({text,false,color,stamp});
+    }
+}
+
 void selectReport(unsigned index) {
     lastTurn=millis();
     selected=index;
     page=0;
     lines.clear();
+    warnings.clear();
     issue.clear();
     dirty=true;
     if (!view().count) return;
     lcd().setFont(&fonts::lgfxJapanGothic_32);
     const unsigned members=view().groupSize(index);
+    for (unsigned i=0;i<members;++i) {
+        const auto &r=view().groupMember(index,i);
+        if (r.hazard==14 || r.hazard==10) RegionalDisplay::collect(warnings,r);
+    }
+    uint16_t shown=0;
     for (unsigned member=0;member<members;++member) {
-        std::string_view body=view().groupMember(index,member).text;
+        const auto &report=view().groupMember(index,member);
+        std::string_view body=report.text;
+        if ((report.hazard==14 || report.hazard==10) &&
+            std::any_of(warnings.begin(),warnings.end(),[&](const auto &w){return w.category.hazard==report.hazard;})) {
+            if (!member) issue=body.substr(0,body.find('\n'));
+            if (!(shown & (1u<<report.hazard))) {
+                appendRegionalLines(report.training,report.hazard);
+                finishPage();
+            }
+            shown|=1u<<report.hazard;
+            continue;
+        }
         const auto split=body.find('\n');
         if (split!=body.npos) {
             if (!member) issue=body.substr(0,split);
@@ -255,9 +355,13 @@ void selectReport(unsigned index) {
             body.remove_prefix(split+1);
         }
         bool title=true;
+        bool advisory=false;
+        const auto headingColor=reportColor(report);
         std::string line;
         auto flush=[&]() {
-            if (!line.empty()) lines.push_back({line,title});
+            if (line.find("＜津波注意報＞")!=std::string::npos) advisory=true;
+            const auto color=advisory && !report.training?advisoryGold:title?headingColor:0u;
+            if (!line.empty()) lines.push_back({line,title,color});
             line.clear();
         };
         while (!body.empty()) {
@@ -265,7 +369,7 @@ void selectReport(unsigned index) {
             while (n<body.size() && (body[n]&0xc0)==0x80) ++n;
             auto glyph=body.substr(0,n);
             body.remove_prefix(n);
-            if (glyph=="\n") { flush(); title=false; continue; }
+            if (glyph=="\n") { flush(); title=false; advisory=false; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
             if (lcd().textWidth(line.c_str())>658) {
@@ -364,7 +468,7 @@ void visitArea(const JmaAreas::Area &area,Visit visit) {
     }
 }
 
-void fitReportTargets(bool focus) {
+void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
     constexpr double padding=18.0;
     const double unit=viewport.height/302.0;
     const double halfLat=(151-padding)*unit;
@@ -386,9 +490,14 @@ void fitReportTargets(bool focus) {
         if (lon>east) { east=lon; changed=true; }
     };
     uint64_t areas=0;
-    const unsigned members=view().groupSize(selected);
+    if (regionalMap && focus) {
+        for (auto area:regionalMap->details)
+            visitArea(*area,[&](double lat,double lon,bool){include(lat,lon);});
+    }
+    const unsigned members=regionalMap?0:view().groupSize(selected);
     for (unsigned i=0;i<members;++i) {
         const auto &r=view().groupMember(selected,i);
+        if ((r.hazard==14 || r.hazard==10) && !warnings.empty()) continue;
         if (r.map.hasCoordinate) include(r.map.latitude,r.map.longitude);
         if (focus || r.hazard==1 || r.hazard==3 || r.hazard==5 || r.hazard==6) {
             areas|=r.map.prefectures;
@@ -432,9 +541,27 @@ void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
     }
 }
 
+MapOverlay pageMap(RegionalDisplay::Category category) {
+    if (!category) return view().groupMap(selected,!warnings.empty());
+    MapOverlay result;
+    unsigned previous=0;
+    for (const auto &w:warnings) {
+        if (w.category!=category || w.region==previous) continue;
+        if (category.hazard==10)
+            MapOverlayBuilder::addRegionCode(result,MapOverlayBuilder::Code::WeatherForecastRegion,w.region);
+        else MapOverlayBuilder::addMarineRegion(result,w.region);
+        previous=w.region;
+    }
+    return result;
+}
+
 void drawJapanMap() {
     const bool training=view().count && view().groupMember(selected,0).training;
-    const uint32_t areaColor=training?muted:amber;
+    const auto category=currentCategory();
+    const bool sea=category.hazard==14;
+    const auto level=view().count?reportColor(view().groupMember(selected,0)):0u;
+    const uint32_t areaColor=training?muted:category?categoryColor(category):level?level:amber;
+    const MapOverlay combined=view().count?pageMap(category):MapOverlay{};
     const uint32_t pointColor=training?0xb0bcd6:0xff7186;
     lcd().fillRoundRect(28,142,480,466,18,panel);
     const bool focus=rangeIndex==targetRange;
@@ -443,11 +570,10 @@ void drawJapanMap() {
         if (gpsFix) { viewport.lat=gpsLatitude; viewport.lon=gpsLongitude; }
         else viewport=ranges[0];
     }
-    if ((!mapPicker || focus) && view().count) fitReportTargets(focus);
+    if ((!mapPicker || focus) && view().count) fitReportTargets(focus,category?&combined:nullptr);
     lcd().fillRoundRect(44,152,192,44,10,buttonBg);
     label(56,163,viewport.name,ink);
     label(202,163,"＞",green);
-    const MapOverlay combined=view().groupCount()?view().groupMap(selected):MapOverlay{};
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
     unsigned prefectureCount=0;
     if (overlay) for (unsigned p=0;p<47;++p) prefectureCount+=(overlay->prefectures>>p)&1;
@@ -479,22 +605,35 @@ void drawJapanMap() {
         }
     }
     for (auto area:combined.details) {
+        uint32_t stroke=areaColor;
+        if (!category && !training) {
+            stroke=amber;
+            const auto size=view().groupSize(selected);
+            for (unsigned i=0;i<size;++i) {
+                const auto &r=view().groupMember(selected,i);
+                const auto &details=r.map.details;
+                if (std::find(details.begin(),details.end(),area)==details.end()) continue;
+                if (auto c=reportColor(r,area->key%10000000)) stroke=c;
+                if (stroke==warningRed) break;
+            }
+        }
         int px=0,py=0;
         visitArea(*area,[&](double lat,double lon,bool first) {
             int x,y;
             mapPoint(lat,lon,x,y);
-            if (first) lcd().fillCircle(x,y,1,areaColor);
+            if (first) lcd().fillCircle(x,y,1,stroke);
             else if (x!=px || y!=py) {
-                lcd().drawLine(px,py,x,y,areaColor);
-                if (area->key/10000000==5) lcd().drawLine(px,py+1,x,y+1,areaColor);
+                lcd().drawLine(px,py,x,y,stroke);
+                if (sea && std::abs(y-py)>std::abs(x-px)) lcd().drawLine(px+1,py,x+1,y,stroke);
+                else if (sea || area->key/10000000==5) lcd().drawLine(px,py+1,x,y+1,stroke);
             }
             px=x; py=y;
         });
     }
     if (gpsFix && insideJapanMap(gpsLatitude,gpsLongitude)) drawMarker(gpsLatitude,gpsLongitude,green,true);
-    const unsigned coordinateCount=view().groupCount()?view().groupCoordinateCount(selected):0;
+    const unsigned coordinateCount=!category && view().count?view().groupCoordinateCount(selected):0;
     const bool hasCoordinate=coordinateCount!=0;
-    for (unsigned i=0;i<view().groupSize(selected);++i) {
+    for (unsigned i=0;hasCoordinate && i<view().groupSize(selected);++i) {
         const auto &entry=view().groupMember(selected,i).map;
         if (entry.hasCoordinate && insideJapanMap(entry.latitude,entry.longitude))
             drawMarker(entry.latitude,entry.longitude,pointColor,false);
@@ -504,7 +643,7 @@ void drawJapanMap() {
     lcd().fillCircle(60,541,5,green);
     label(72,531,gpsFix?(insideJapanMap(gpsLatitude,gpsLongitude)?"GPS 現在地":"GPS 範囲外"):"GPS 測位待ち",gpsFix?green:muted,20);
     lcd().drawFastHLine(215,541,22,areaColor);
-    label(245,531,"対象地域",overlay && overlay->regionCount?areaColor:muted,20);
+    label(245,531,sea?"対象海域":"対象地域",overlay && overlay->regionCount?areaColor:muted,20);
     if (hasCoordinate) {
         lcd().fillCircle(390,541,5,pointColor);
         label(402,531,coordinateCount>1?"座標":overlay->coordinateHazard==12?"台風":"震源",pointColor,20);
@@ -546,18 +685,35 @@ void drawReport() {
         centered(528,454,724,hint,muted);
     } else {
         const auto &r=view().groupMember(selected,0);
-        const uint32_t accent=r.training?muted:
+        const auto category=currentCategory();
+        const auto level=reportColor(r);
+        const uint32_t accent=r.training?muted:category?categoryColor(category):level?level:
             issue.starts_with("【最優先】")?0xff8290:issue.starts_with("【優先】")?amber:green;
         char s[112];
         lcd().fillRoundRect(548,160,5,32,2,accent);
-        label(563,166,issue.c_str(),accent,20);
-        snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
+        label(563,166,category?lines[page*rows].stamp.c_str():issue.c_str(),accent,20);
+        if (category) {
+            unsigned count=0,previous=0;
+            for (const auto &w:warnings) if (w.category==category && w.region!=previous) {
+                previous=w.region;
+                ++count;
+            }
+            snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",count);
+        } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
         centered(1110,166,120,s,muted,20);
         lcd().drawFastHLine(552,205,676,rule);
         for (unsigned i=0;i<rows && page*rows+i<lines.size();++i) {
             const auto &line=lines[page*rows+i];
             const int y=218+i*34;
-            label(line.title?552:566,y,line.text.c_str(),line.title?accent:ink,32);
+            if (line.color && !line.title) lcd().fillCircle(558,y+16,4,line.color);
+            const int x=line.title?552:line.color?572:566;
+            const uint32_t color=line.title?(line.color?line.color:accent):line.color==advisoryGold?advisoryGold:ink;
+            if (!line.title && !line.stamp.empty()) {
+                lcd().setFont(&fonts::lgfxJapanGothic_32);
+                const int size=lcd().textWidth(line.text.c_str())>459?24:32;
+                label(x,y+(32-size)/2,line.text.c_str(),color,size);
+                centered(1036,y+6,198,line.stamp.c_str(),muted,20);
+            } else label(x,y,line.text.c_str(),color,32);
         }
         lcd().drawFastHLine(552,566,676,rule);
         char stamp[24]="未同期";
