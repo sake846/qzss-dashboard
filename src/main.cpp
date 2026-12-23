@@ -41,7 +41,7 @@ std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
 std::string issue;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
-constexpr int rows = 10;
+constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
@@ -438,7 +438,7 @@ void selectReport(unsigned index) {
             if (glyph=="\n") { flush(); title=false; advisory=false; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
-            if (lcd().textWidth(line.c_str())>658) {
+            if (lcd().textWidth(line.c_str())>488) {
                 line.resize(line.size()-n);
                 flush();
                 line.append(glyph);
@@ -467,42 +467,38 @@ void refreshLive(bool focusNew) {
     }
 }
 
-void topHeader() {
-    lcd().fillRoundRect(28,16,46,46,12,green);
-    for (int i=0;i<4;++i) lcd().fillRoundRect(37+i*8,43-i*6,5,9+i*6,2,bg);
-    label(90,23,"みちびき  災危通報",ink,32);
-    char mode[64];
-    if (browsing) strcpy(mode,"受信履歴  /  過去の情報");
-    else if (intervals[intervalIndex]) snprintf(mode,sizeof mode,"現在  /  %u秒ごとに自動切替",intervals[intervalIndex]);
-    else strcpy(mode,"現在  /  手動切替");
-    label(404,29,mode,browsing?amber:green,20);
-    lcd().fillRoundRect(1150,14,102,52,12,buttonBg);
-    centered(1150,28,102,"設定",ink);
-}
-
 void statusBar(uint32_t now) {
     const bool live=seen && now-lastByte<3500;
     const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
     const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
     char s[64];
-    time_t t=time(nullptr);
-    if (synced) strftime(s,sizeof s,"%H:%M:%S JST",localtime(&t));
-    centered(886,23,250,synced?s:"時刻同期待ち",ink,32);
-    topHeader();
-    lcd().fillRoundRect(28,79,1224,48,12,panel);
+    lcd().fillRoundRect(16,14,34,34,8,green);
+    for (int i=0;i<4;++i) lcd().fillRoundRect(22+i*6,34-i*4,4,7+i*4,1,bg);
+    label(60,20,"みちびき 災危通報",ink,24);
+
+    lcd().fillRoundRect(278,12,624,40,10,panel);
     auto metric=[](int x,const char *text,uint32_t color) {
-        lcd().fillCircle(x,103,5,color);
-        label(x+15,93,text,color,20);
+        lcd().fillCircle(x,32,4,color);
+        label(x+11,22,text,color,20);
     };
-    metric(52,live?"UART  接続中":"UART  待機",live?green:muted);
-    snprintf(s,sizeof s,"QZQSM   %u",rx.qsm);
-    metric(266,s,qsm?green:muted);
-    if (l1s) snprintf(s,sizeof s,"L1S   J%02u   MT%u",rx.sv,rx.mt);
-    metric(526,l1s?s:"L1S  待機",l1s?green:muted);
-    snprintf(s,sizeof s,"MT43   %u",rx.mt43);
-    metric(810,s,rx.mt43?ink:muted);
-    snprintf(s,sizeof s,"破棄   %u",rx.badNmea+rx.badFrame);
-    metric(1046,s,rx.badNmea+rx.badFrame?amber:muted);
+    metric(292,live?"UART":"UART待",live?green:muted);
+    snprintf(s,sizeof s,"QSM %u",rx.qsm);
+    metric(386,s,qsm?green:muted);
+    if (l1s) snprintf(s,sizeof s,"L1S J%02u MT%u",rx.sv,rx.mt);
+    metric(506,l1s?s:"L1S 待機",l1s?green:muted);
+    snprintf(s,sizeof s,"MT43 %u",rx.mt43);
+    metric(694,s,rx.mt43?ink:muted);
+    snprintf(s,sizeof s,"破棄 %u",rx.badNmea+rx.badFrame);
+    metric(802,s,rx.badNmea+rx.badFrame?amber:muted);
+
+    time_t t=time(nullptr);
+    if (synced) strftime(s,sizeof s,"%H:%M:%S",localtime(&t));
+    centered(912,20,136,synced?s:"時刻待機",ink,24);
+
+    lcd().fillRoundRect(1058,8,98,48,10,browsing?amber:buttonBg);
+    centered(1058,22,98,browsing?"履歴":"現在",browsing?bg:green,20);
+    lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
+    centered(1168,22,96,"設定",ink,20);
 }
 
 struct MapRange { const char *name; double lat,lon,height; };
@@ -514,7 +510,7 @@ constexpr MapRange ranges[]={
     {"中国",34.8,132.8,4.2}, {"四国",33.65,133.5,3.2},
     {"九州",32.3,130.5,6.1}, {"沖縄・奄美",26.55,127.2,8.3}
 };
-constexpr MapRange wideAreaRange={"日本周辺",35.2,134.8,26.5};
+constexpr MapRange wideAreaRange={"日本周辺",35.2,134.5,27.5};
 unsigned rangeIndex=0;
 constexpr unsigned targetRange=std::size(ranges);
 constexpr unsigned wideRange=std::size(ranges)+1;
@@ -538,9 +534,9 @@ void visitArea(const JmaAreas::Area &area,Visit visit) {
 
 void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
     constexpr double padding=18.0;
-    const double unit=viewport.height/446.0;
-    const double halfLat=(223-padding)*unit;
-    const double halfLon=(230-padding)*unit/mapAspect;
+    const double unit=viewport.height/622.0;
+    const double halfLat=(311-padding)*unit;
+    const double halfLon=(342-padding)*unit/mapAspect;
     viewport.lon=mapLongitude(viewport.lon);
     double south=viewport.lat-halfLat, north=viewport.lat+halfLat;
     double west=viewport.lon-halfLon, east=viewport.lon+halfLon;
@@ -581,21 +577,21 @@ void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
         }
     }
     if (!changed) return;
-    const double height=446.0*std::fmax((north-south)/(446-2*padding),
-                                      (east-west)*mapAspect/(460-2*padding));
+    const double height=622.0*std::fmax((north-south)/(622-2*padding),
+                                      (east-west)*mapAspect/(684-2*padding));
     viewport={focus?"対象拡大":"自動調整",(south+north)/2,(west+east)/2,std::fmax(height,0.25)};
 }
 
 void mapPoint(double latitude, double longitude, int &x, int &y) {
-    const double scale=446.0/viewport.height;
-    x=268+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
-    y=375-int(std::lround((latitude-viewport.lat)*scale));
+    const double scale=622.0/viewport.height;
+    x=366+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
+    y=385-int(std::lround((latitude-viewport.lat)*scale));
 }
 
 bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
-    return x>=38 && x<498 && y>=152 && y<598;
+    return x>=24 && x<708 && y>=74 && y<696;
 }
 
 void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
@@ -656,7 +652,7 @@ void drawJapanMap() {
                     prefectureColors[p]=strongerColor(prefectureColors[p],reportColor(r,p+1));
         }
     }
-    lcd().fillRoundRect(28,142,480,466,18,panel);
+    lcd().fillRoundRect(16,66,700,638,16,panel);
     const bool focus=rangeIndex==targetRange;
     viewport=rangeIndex==wideRange?wideAreaRange:ranges[focus?0:rangeIndex];
     if (rangeIndex==1) {
@@ -665,7 +661,7 @@ void drawJapanMap() {
     }
     if ((!mapPicker || focus) && view().count) fitReportTargets(focus,category?&combined:nullptr);
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
-    lcd().setClipRect(38,152,460,446);
+    lcd().setClipRect(24,74,684,622);
     for (const auto &ring : SurroundingMapData::rings) {
         if (ring.count<2) continue;
         for (unsigned i=1; i<ring.count; ++i) {
@@ -725,16 +721,16 @@ void drawJapanMap() {
     }
 
     lcd().clearClipRect();
-    lcd().fillTriangle(64,163,56,188,64,183,ink);
-    lcd().fillTriangle(64,163,72,188,64,183,muted);
-    label(57,193,"N",muted,20);
+    lcd().fillTriangle(44,86,36,111,44,106,ink);
+    lcd().fillTriangle(44,86,52,111,44,106,muted);
+    label(37,116,"N",muted,20);
     if (hasCoordinate) {
         char coordinates[90];
         if (coordinateCount>1)
             snprintf(coordinates,sizeof coordinates,"座標 %+.4f, %+.4f ほか%u件",overlay->latitude,overlay->longitude,coordinateCount-1);
         else
             snprintf(coordinates,sizeof coordinates,"%s %+.4f, %+.4f",overlay->coordinateHazard==12?"台風中心":"震源",overlay->latitude,overlay->longitude);
-        label(48,574,coordinates,pointColor,20);
+        label(32,672,coordinates,pointColor,20);
     }
 }
 
@@ -743,29 +739,34 @@ void button(int x,const char *title,bool enabled,bool primary=false) {
     centered(x,648,230,title,enabled?(primary?bg:ink):0x688398);
 }
 
+void navButton(int x,int w,const char *title,bool enabled,bool primary=false) {
+    lcd().fillRoundRect(x,642,w,62,12,enabled?(primary?green:buttonBg):panel);
+    centered(x,661,w,title,enabled?(primary?bg:ink):0x688398,20);
+}
+
 void drawReport() {
     drawJapanMap();
-    lcd().fillRoundRect(528,142,724,466,18,panel);
+    lcd().fillRoundRect(730,66,534,564,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
         const bool off=!browsing && !displayMask;
-        for (int radius=24;radius<=72;radius+=24) lcd().drawCircle(890,296,radius,0x285365);
-        lcd().drawLine(890,296,940,246,green);
-        lcd().fillCircle(920,266,6,green);
-        lcd().fillCircle(890,296,6,green);
-        centered(528,396,724,browsing?"受信履歴はありません":off?"全種別が非表示です":"現在表示する通報はありません",ink,32);
-        const char *hint=browsing?"現在の表示に戻るには右下をタップ":off?"表示設定で通報種別を選択してください":
+        for (int radius=24;radius<=72;radius+=24) lcd().drawCircle(997,276,radius,0x285365);
+        lcd().drawLine(997,276,1047,226,green);
+        lcd().fillCircle(1027,246,6,green);
+        lcd().fillCircle(997,276,6,green);
+        centered(730,382,534,browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
+        const char *hint=browsing?"右下の「現在」で戻ります":off?"設定で通報種別を選択してください":
             !seen?"GPSユニットの接続を確認してください":
-            !rx.valid?"空の開けた場所で衛星信号を待ってください":
-            rx.mt43?"表示設定で選択した通報を待っています":"L1S 受信済み  /  MT43 待機中";
-        centered(528,454,724,hint,muted);
+            !rx.valid?"空の開けた場所で信号を待ってください":
+            rx.mt43?"選択した種別の通報を待っています":"L1S 受信済み / MT43 待機中";
+        centered(730,428,534,hint,muted,20);
     } else {
         const auto &r=view().groupMember(selected,0);
         const auto category=currentCategory();
         const uint32_t accent=displayColor(category);
         char s[112];
-        lcd().fillRoundRect(548,160,5,32,2,accent);
-        label(563,166,category?lines[page*rows].stamp.c_str():issue.c_str(),accent,20);
+        lcd().fillRoundRect(746,80,5,28,2,accent);
+        label(760,84,category?lines[page*rows].stamp.c_str():issue.c_str(),accent,20);
         if (category) {
             unsigned count=0,previous=0;
             for (const auto &w:warnings) if (w.category==category && w.region!=previous) {
@@ -774,56 +775,56 @@ void drawReport() {
             }
             snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",count);
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
-        centered(1110,166,120,s,muted,20);
-        lcd().drawFastHLine(552,205,676,rule);
+        centered(1148,84,102,s,muted,20);
+        lcd().drawFastHLine(746,118,502,rule);
         for (unsigned i=0;i<rows && page*rows+i<lines.size();++i) {
             const auto &line=lines[page*rows+i];
-            const int y=218+i*34;
-            if (line.color && !line.title) lcd().fillCircle(558,y+16,4,line.color);
-            const int x=line.title?552:line.color?572:566;
+            const int y=128+i*32;
+            if (line.color && !line.title) lcd().fillCircle(754,y+14,4,line.color);
+            const int x=line.title?746:line.color?766:760;
             const uint32_t color=line.title?(line.color?line.color:accent):line.color && line.stamp.empty() && !category?line.color:ink;
             if (!line.title && !line.stamp.empty()) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
-                const int size=lcd().textWidth(line.text.c_str())>459?20:24;
+                const int size=lcd().textWidth(line.text.c_str())>332?20:24;
                 label(x,y+4+(24-size)/2,line.text.c_str(),color,size);
-                centered(1036,y+6,198,line.stamp.c_str(),muted,20);
+                centered(1098,y+4,152,line.stamp.c_str(),muted,20);
             } else label(x,y+4,line.text.c_str(),color,24);
         }
-        lcd().drawFastHLine(552,566,676,rule);
+        lcd().drawFastHLine(746,582,502,rule);
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (browsing)
-            snprintf(s,sizeof s,"履歴 %u/%u    J%02u  受信 %s    計%u回",
+            snprintf(s,sizeof s,"履歴 %u/%u  J%02u  %s (%u回)",
                      selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
         else
-            snprintf(s,sizeof s,"種別 %u/%u    J%02u  受信 %s",selected+1,groups,r.sv,stamp);
-        label(552,577,s,muted,20);
+            snprintf(s,sizeof s,"種別 %u/%u  J%02u  受信 %s",selected+1,groups,r.sv,stamp);
+        label(746,594,s,muted,20);
         snprintf(s,sizeof s,"%u / %u 頁",page+1,unsigned((lines.size()+rows-1)/rows));
-        centered(1096,577,144,s,ink,20);
+        centered(1144,594,106,s,ink,20);
     }
-    button(28,browsing?"＜ 新しい通報":"＜ 前の種別",browsing?selected>0:groups>1);
-    button(278,browsing?"古い通報 ＞":"次の種別 ＞",browsing?selected+1<groups:groups>1);
-    button(528,"＜ 前ページ",page>0 && groups);
-    button(778,"次ページ ＞",groups && (page+1)*rows<lines.size(),true);
-    button(1028,browsing?"現在に戻る":"受信履歴",true,true);
+    navButton(730,100,browsing?"＜ 新":"＜ 種別",browsing?selected>0:groups>1);
+    navButton(838,100,browsing?"古 ＞":"種別 ＞",browsing?selected+1<groups:groups>1);
+    navButton(946,94,"＜ 頁",page>0 && groups);
+    navButton(1048,94,"頁 ＞",groups && (page+1)*rows<lines.size(),true);
+    navButton(1150,114,browsing?"現在":"履歴",true,true);
 }
 
 void drawMapPicker() {
-    label(42,32,"地図の表示範囲",ink,32);
-    label(42,90,rangeIndex==1 && !gpsFix?"GPS測位までは全国を表示します":"選択した範囲を自動保存します",muted);
+    label(24,20,"地図の表示範囲",ink,24);
+    label(216,22,rangeIndex==1 && !gpsFix?"GPS測位までは全国を表示します":"選択した範囲を自動保存します",muted,20);
     drawJapanMap();
+    lcd().fillRoundRect(730,66,261,64,12,rangeIndex==targetRange?green:buttonBg);
+    centered(730,86,261,"対象拡大",rangeIndex==targetRange?bg:ink);
+    lcd().fillRoundRect(1003,66,261,64,12,rangeIndex==wideRange?green:buttonBg);
+    centered(1003,86,261,wideAreaRange.name,rangeIndex==wideRange?bg:ink);
     for (unsigned i=0;i<std::size(ranges);++i) {
-        const int x=534+(i%2)*364, y=142+(i/2)*79;
+        const int x=730+(i%2)*273, y=138+(i/2)*72;
         const bool chosen=i==rangeIndex;
-        lcd().fillRoundRect(x,y,348,68,14,chosen?green:buttonBg);
-        centered(x,y+22,348,ranges[i].name,chosen?bg:ink);
+        lcd().fillRoundRect(x,y,261,64,12,chosen?green:buttonBg);
+        centered(x,y+20,261,ranges[i].name,chosen?bg:ink);
     }
-    lcd().fillRoundRect(534,54,348,68,14,rangeIndex==targetRange?green:buttonBg);
-    centered(534,76,348,"対象拡大",rangeIndex==targetRange?bg:ink);
-    lcd().fillRoundRect(898,54,348,68,14,rangeIndex==wideRange?green:buttonBg);
-    centered(898,76,348,wideAreaRange.name,rangeIndex==wideRange?bg:ink);
-    label(42,648,"「対象拡大」は通報の対象区域に合わせて地図を拡大します",muted,20);
-    button(1028,"完了",true,true);
+    label(736,586,"「対象拡大」は対象区域に合わせて拡大します",muted,20);
+    navButton(1003,261,"完了",true,true);
 }
 
 void drawSettings() {
@@ -902,19 +903,17 @@ void loop() {
     auto touch=M5.Touch.getDetail();
     if (touch.wasPressed()) {
         if (mapPicker) {
-            if (touch.y>=626 && touch.y<696 && touch.x>=1028 && touch.x<1258) {
+            if (touch.y>=628 && touch.x>=996) {
                 mapPicker=false;
                 lastTurn=millis();
-            } else if (touch.x>=534 && touch.x<882 && touch.y>=54 && touch.y<122) {
-                rangeIndex=targetRange;
+            } else if (touch.x>=724 && touch.y>=56 && touch.y<134) {
+                rangeIndex=touch.x<997?targetRange:wideRange;
                 preferences.putUChar("mapRange",rangeIndex);
-            } else if (touch.x>=898 && touch.x<1246 && touch.y>=54 && touch.y<122) {
-                rangeIndex=wideRange;
-                preferences.putUChar("mapRange",rangeIndex);
-            } else if (touch.x>=534 && touch.y>=142) {
-                int dx=touch.x-534, dy=touch.y-142;
-                unsigned i=(dy/79)*2+dx/364;
-                if (dx<728 && dx%364<348 && dy%79<68 && i<std::size(ranges) && i!=rangeIndex) {
+            } else if (touch.x>=724 && touch.y>=134 && touch.y<570) {
+                const unsigned col=touch.x>=997?1:0;
+                const unsigned row=(touch.y-134)/72;
+                const unsigned i=row*2+col;
+                if (i<std::size(ranges) && i!=rangeIndex) {
                     rangeIndex=i;
                     preferences.putUChar("mapRange",rangeIndex);
                 }
@@ -959,27 +958,33 @@ void loop() {
                 }
             }
             dirty=true;
-        } else if (touch.x>=28 && touch.x<508 && touch.y>=142 && touch.y<608) {
+        } else if (touch.x<722 && touch.y>=62) {
             mapPicker=true;
             dirty=true;
-        } else if (touch.y>=14 && touch.y<66 && touch.x>=1150) {
+        } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
+            lastTurn=millis();
+            browsing=!browsing;
+            selectReport(0);
+            dirty=true;
+        } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             dirty=true;
-        } else if (touch.y>=626 && touch.y<696) {
-            int x=touch.x-28;
-            if (x>=0 && x%250<230) {
-                lastTurn=millis();
-                const unsigned groups=view().groupCount();
-                switch (x/250) {
-                    case 0: if (selected) selectReport(selected-1); else if (!browsing && groups) selectReport(groups-1); break;
-                    case 1: if (selected+1<groups) selectReport(selected+1); else if (!browsing) selectReport(0); break;
-                    case 2: if (page) --page; break;
-                    case 3: if ((page+1)*rows<lines.size()) ++page; break;
-                    case 4:
-                        browsing=!browsing;
-                        selectReport(0);
-                        break;
-                }
+        } else if (touch.y>=632 && touch.x>=722) {
+            lastTurn=millis();
+            const unsigned groups=view().groupCount();
+            if (touch.x<834) {
+                if (selected) selectReport(selected-1); else if (!browsing && groups) selectReport(groups-1);
+                dirty=true;
+            } else if (touch.x<942) {
+                if (selected+1<groups) selectReport(selected+1); else if (!browsing) selectReport(0);
+                dirty=true;
+            } else if (touch.x<1044) {
+                if (page) { --page; dirty=true; }
+            } else if (touch.x<1146) {
+                if ((page+1)*rows<lines.size()) { ++page; dirty=true; }
+            } else {
+                browsing=!browsing;
+                selectReport(0);
                 dirty=true;
             }
         }
