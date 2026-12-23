@@ -1235,6 +1235,15 @@ const char *dcrChatStatus(uint32_t hazard, uint32_t type)
 
 } // namespace
 
+time_t issueTime(const uint8_t *frame)
+{
+    time_t issued=0;
+    unsigned hour=getBits(frame,30,5), minute=getBits(frame,35,6);
+    if (hour<24 && minute<60)
+        findDcrReportEpoch(getBits(frame,21,4),getBits(frame,25,5),hour,minute,issued);
+    return issued;
+}
+
 bool formatDcrMessage(const uint8_t *frame, std::string &output)
 {
     const uint32_t hazard = getBits(frame, 17, 4);

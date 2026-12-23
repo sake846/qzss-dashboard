@@ -4,6 +4,7 @@
 #include <string>
 
 namespace QzssDcr {
+time_t issueTime(const uint8_t *frame);
 bool formatDcrMessage(const uint8_t *, std::string &);
 uint32_t receiverMillis();
 inline time_t receiverTime() {

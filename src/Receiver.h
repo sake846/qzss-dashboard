@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 
 struct MapOverlay {
     uint64_t prefectures = 0;
@@ -15,6 +16,7 @@ struct MapOverlay {
     double latitude = 0;
     double longitude = 0;
     bool hasCoordinate = false;
+    uint8_t coordinateHazard = 0;
 };
 
 namespace MapOverlayBuilder {
@@ -185,6 +187,7 @@ inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
     MapOverlay overlay;
     if (hazard==2) overlay.hasCoordinate=coordinate(frame,122,overlay.latitude,overlay.longitude);
     else if (hazard==12) overlay.hasCoordinate=coordinate(frame,102,overlay.latitude,overlay.longitude);
+    if (overlay.hasCoordinate) overlay.coordinateHazard=hazard;
     switch (hazard) {
     case 1:
         for (unsigned i=0;i<80;++i) if (QzssDcr::getBit(frame,130+i)) addEewRegion(overlay,i+1);
@@ -214,7 +217,7 @@ inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
         for (unsigned i=0;i<6;++i) addRegionCode(overlay,Code::WeatherForecastRegion,QzssDcr::getBits(frame,61+i*24,19));
         break;
     case 11:
-        for (unsigned i=0;i<3;++i) addRegionCode(overlay,Code::FloodForecastRegion,QzssDcr::getBits(frame,57+i*44,40));
+        for (unsigned i=0;i<3;++i) addRegionCode(overlay,Code::FloodForecastRegion,QzssDcr::getBits64(frame,57+i*44,40));
         break;
     case 14:
         for (unsigned i=0;i<8;++i) addMarineRegion(overlay,QzssDcr::getBits(frame,58+i*19,14));
@@ -246,41 +249,132 @@ inline unsigned satellite(unsigned id) {
 
 struct Report {
     uint64_t id;
+    uint64_t groupKey;
     uint8_t hazard;
     unsigned sv, repeats;
     bool training;
     time_t received;
     std::string text;
     MapOverlay map;
+    uint8_t frame[32]{};
+    uint32_t started=0;
+    time_t issued=0;
 };
 
-class Receiver {
-    static constexpr unsigned HISTORY_CAPACITY = 32;
-    Qzqsm::Parser parser;
-    Qzqsm::Message msg;
+class ReportList {
+protected:
+    static constexpr unsigned HISTORY_CAPACITY=32;
     Report history[HISTORY_CAPACITY]{};
-    unsigned head = 0;
+    unsigned head=0;
 public:
-    unsigned count = 0, qsm = 0, valid = 0, mt43 = 0, badNmea = 0, badFrame = 0, failed = 0;
-    unsigned sv = 0, mt = 0;
-    uint32_t lastValid = 0, lastQsm = 0;
-    uint16_t displayMask = 0x7fff;
+    unsigned count=0;
+    uint16_t displayMask=0xffff;
     const Report &at(unsigned offset) const { return history[(head + offset) % HISTORY_CAPACITY]; }
+
+    unsigned groupCount() const {
+        unsigned groups=0;
+        for (unsigned i=0;i<count;++i) {
+            bool seenKey=false;
+            for (unsigned earlier=0;earlier<i;++earlier)
+                if (at(earlier).groupKey==at(i).groupKey) { seenKey=true; break; }
+            if (!seenKey) ++groups;
+        }
+        return groups;
+    }
+
+    uint64_t groupKey(unsigned groupIndex) const {
+        for (unsigned i=0;i<count;++i) {
+            bool seenKey=false;
+            for (unsigned earlier=0;earlier<i;++earlier)
+                if (at(earlier).groupKey==at(i).groupKey) { seenKey=true; break; }
+            if (!seenKey && groupIndex--==0) return at(i).groupKey;
+        }
+        return 0;
+    }
+
+    unsigned groupSize(unsigned groupIndex) const {
+        const uint64_t key=groupKey(groupIndex);
+        unsigned size=0;
+        for (unsigned i=0;i<count;++i) size+=at(i).groupKey==key;
+        return size;
+    }
+
+    const Report &groupMember(unsigned groupIndex, unsigned memberIndex) const {
+        const uint64_t key=groupKey(groupIndex);
+        for (unsigned i=0;i<count;++i)
+            if (at(i).groupKey==key && memberIndex--==0) return at(i);
+        return history[head];
+    }
+
+    unsigned groupRepeats(unsigned groupIndex) const {
+        const uint64_t key=groupKey(groupIndex);
+        unsigned total=0;
+        for (unsigned i=0;i<count;++i) if (at(i).groupKey==key) total+=at(i).repeats;
+        return total;
+    }
+
+    unsigned groupCoordinateCount(unsigned groupIndex) const {
+        const uint64_t key=groupKey(groupIndex);
+        unsigned total=0;
+        for (unsigned i=0;i<count;++i) total+=at(i).groupKey==key && at(i).map.hasCoordinate;
+        return total;
+    }
+
+    MapOverlay groupMap(unsigned groupIndex) const {
+        const uint64_t key=groupKey(groupIndex);
+        MapOverlay combined;
+        for (unsigned i=0;i<count;++i) {
+            const auto &map=at(i).map;
+            if (at(i).groupKey!=key) continue;
+            combined.prefectures|=map.prefectures;
+            combined.regionCount=static_cast<uint16_t>(combined.regionCount+map.regionCount);
+            combined.regionsOutsideJapan=static_cast<uint16_t>(combined.regionsOutsideJapan+map.regionsOutsideJapan);
+            if (!combined.hasCoordinate && map.hasCoordinate) {
+                combined.latitude=map.latitude;
+                combined.longitude=map.longitude;
+                combined.hasCoordinate=true;
+                combined.coordinateHazard=map.coordinateHazard;
+            }
+        }
+        return combined;
+    }
 
     void setDisplayMask(uint16_t mask) {
         if (displayMask == mask) return;
         displayMask = mask;
-        Report kept[HISTORY_CAPACITY]{};
-        unsigned keptCount = 0;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto &report = at(i);
-            if (displayMask & (1u << report.hazard)) kept[keptCount++] = report;
+        unsigned kept=0;
+        for (unsigned i=0;i<count;++i) {
+            auto &r=history[(head+i)%HISTORY_CAPACITY];
+            if (!(mask & (1u<<r.hazard))) continue;
+            if (kept!=i) history[(head+kept)%HISTORY_CAPACITY]=std::move(r);
+            ++kept;
         }
-        head = 0;
-        count = keptCount;
-        for (unsigned i = 0; i < keptCount; ++i) history[i] = std::move(kept[i]);
+        count=kept;
     }
 
+};
+
+class Receiver : public ReportList {
+    Qzqsm::Parser parser;
+    Qzqsm::Message msg;
+    static uint64_t issueGroupKey(const uint8_t *frame) {
+        const unsigned month=QzssDcr::getBits(frame,21,4);
+        const unsigned day=QzssDcr::getBits(frame,25,5);
+        const unsigned hour=QzssDcr::getBits(frame,30,5);
+        const unsigned minute=QzssDcr::getBits(frame,35,6);
+        const unsigned classification=QzssDcr::getBits(frame,14,3);
+        if (month<1 || month>12 || day<1 || day>31 || hour>23 || minute>59)
+            return QzssDcr::reportId(frame);
+
+        return (static_cast<uint64_t>(month)<<20) |
+               (static_cast<uint64_t>(day)<<15) | (static_cast<uint64_t>(hour)<<10) |
+               (static_cast<uint64_t>(minute)<<4) | classification;
+    }
+
+public:
+    unsigned qsm = 0, valid = 0, mt43 = 0, badNmea = 0, badFrame = 0, failed = 0;
+    unsigned sv = 0, mt = 0;
+    uint32_t lastValid = 0, lastQsm = 0;
     // True only for a newly decoded bulletin.
     bool feed(uint8_t byte, uint32_t now) {
         using namespace QzssDcr;
@@ -321,7 +415,11 @@ public:
         head = (head + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
         if (count < HISTORY_CAPACITY) ++count;
         auto &report = history[head];
-        report = {id, hazard, sv, 1, getBits(frame, 14, 3) == 7, receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};
+        report = {id, issueGroupKey(frame), hazard, sv, 1, getBits(frame, 14, 3) == 7,
+                  receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};
+        std::memcpy(report.frame,frame,sizeof report.frame);
+        report.started=now;
+        report.issued=issueTime(frame);
         return true;
     }
 };
