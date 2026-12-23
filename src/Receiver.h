@@ -255,21 +255,22 @@ struct Report {
 };
 
 class Receiver {
+    static constexpr unsigned HISTORY_CAPACITY = 32;
     Qzqsm::Parser parser;
     Qzqsm::Message msg;
-    Report history[16]{};
+    Report history[HISTORY_CAPACITY]{};
     unsigned head = 0;
 public:
     unsigned count = 0, qsm = 0, valid = 0, mt43 = 0, badNmea = 0, badFrame = 0, failed = 0;
     unsigned sv = 0, mt = 0;
     uint32_t lastValid = 0, lastQsm = 0;
     uint16_t displayMask = 0x7fff;
-    const Report &at(unsigned offset) const { return history[(head + offset) % 16]; }
+    const Report &at(unsigned offset) const { return history[(head + offset) % HISTORY_CAPACITY]; }
 
     void setDisplayMask(uint16_t mask) {
         if (displayMask == mask) return;
         displayMask = mask;
-        Report kept[16]{};
+        Report kept[HISTORY_CAPACITY]{};
         unsigned keptCount = 0;
         for (unsigned i = 0; i < count; ++i) {
             const auto &report = at(i);
@@ -308,7 +309,7 @@ public:
         auto id = reportId(frame);
         for (unsigned i = 0; i < count; ++i) {
             if (at(i).id == id) {
-                ++history[(head + i) % 16].repeats;
+                ++history[(head + i) % HISTORY_CAPACITY].repeats;
                 return false;
             }
         }
@@ -317,8 +318,8 @@ public:
             ++failed;
             return false;
         }
-        head = (head + 15) % 16;
-        if (count < 16) ++count;
+        head = (head + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
+        if (count < HISTORY_CAPACITY) ++count;
         auto &report = history[head];
         report = {id, hazard, sv, 1, getBits(frame, 14, 3) == 7, receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};
         return true;
