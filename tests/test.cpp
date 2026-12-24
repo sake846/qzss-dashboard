@@ -1,5 +1,8 @@
 #include "Receiver.h"
 #include "DemoReports.h"
+#include "EewLayout.h"
+#include "MapFit.h"
+#include "SurroundingMapData.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -48,6 +51,32 @@ int main() {
     assert(!feed("$QZQSM,,*44") && r.mt43 == 24 && r.qsm == 26);
     assert(r.at(8).text.find("TEST NANKAI INFO") != std::string::npos);
     DemoReports demo;
+    MapOverlay islandTest;
+    assert(MapOverlayBuilder::addDetail(islandTest,8,1310100));
+    assert(MapOverlayBuilder::addDetail(islandTest,8,1342100));
+    auto minLatitude=[](const MapOverlay &map,bool includeIslands) {
+        double south=90;
+        visitAutoFitAreas(map.details,map.prefectures,includeIslands,[&](double lat,double) {
+            south=std::min(south,lat);
+        });
+        return south;
+    };
+    assert(minLatitude(islandTest,true)<30);
+    assert(minLatitude(islandTest,false)>35);
+    MapOverlay onlyIsland;
+    assert(MapOverlayBuilder::addDetail(onlyIsland,8,1342100));
+    assert(minLatitude(onlyIsland,false)<30);
+    MapOverlay marineTest;
+    MapOverlayBuilder::addMarineRegion(marineTest,1100);
+    assert(!marineTest.details.empty());
+    assert(minLatitude(marineTest,false)==minLatitude(marineTest,true));
+    bool northAmerica=false,europe=false,pacific=false;
+    for (const auto &point:SurroundingMapData::points) {
+        northAmerica|=point.lon>=-130 && point.lon<=-60 && point.lat>=25 && point.lat<=60;
+        europe|=point.lon>=-10 && point.lon<=30 && point.lat>=40 && point.lat<=65;
+        pacific|=point.lon>=-165 && point.lon<=-150 && point.lat>=15 && point.lat<=25;
+    }
+    assert(northAmerica && europe && pacific);
     // Leave a training bulletin partially received while running two demo cycles.
     auto replay=[&](const char *sentence) {
         bool accepted=false;

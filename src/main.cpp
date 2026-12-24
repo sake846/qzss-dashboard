@@ -11,6 +11,7 @@
 #include "RegionalDisplay.h"
 #include "JapanMapData.h"
 #include "SurroundingMapData.h"
+#include "MapFit.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -20,7 +21,7 @@ LiveReports live;
 ReportList visible;
 DemoReports demoReports;
 bool demo=false;
-bool mapPicker=false;
+bool includeRemoteIslands=false;
 bool browsing=false;
 uint32_t lastTurn=0, lastExpiry=0;
 constexpr unsigned intervals[]={0,5,10,15,30,60};
@@ -32,6 +33,8 @@ const ReportList &view() {
 }
 HardwareSerial gps(1);
 M5Canvas canvas(&M5.Display);
+M5Canvas mapBackground(&M5.Display);
+bool mapBackgroundAvailable=false, mapBackgroundReady=false;
 lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
 unsigned selected = 0, page = 0;
@@ -55,6 +58,9 @@ constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
 constexpr uint32_t warningRed=0xff8c1a, advisoryGold=0xffe033, clearGreen=0x82c7a5;
+// M5GFX treats signed integer literals as RGB565. Use uint32_t for RGB888 colors.
+constexpr uint32_t mapSea=0x12364a, mapLand=0x294047;
+constexpr uint32_t mapMunicipal=0x2d4b5e;
 
 uint32_t categoryColor(RegionalDisplay::Category c) {
     if (c.cleared || c.cancelled) return clearGreen;
@@ -498,7 +504,7 @@ void refreshLive(bool focusNew) {
     if (demo) {
         if (!focusNew) return;
         demo=false;
-        settingsMode=mapPicker=false;
+        settingsMode=false;
     }
     if (browsing || settingsMode) return;
     unsigned next=0;
@@ -557,19 +563,8 @@ void statusBar(uint32_t now) {
 }
 
 struct MapRange { const char *name; double lat,lon,height; };
-constexpr MapRange ranges[]={
-    {"全国",34.85,134.2,22.7}, {"現在地周辺",0,0,2.0},
-    {"北海道",43.4,143.2,6.6}, {"東北",38.9,140.7,5.9},
-    {"関東",36.0,139.7,3.7}, {"北陸・甲信越",37.0,138.3,4.6},
-    {"東海",35.2,137.3,4.0}, {"近畿",34.75,135.5,3.8},
-    {"中国",34.8,132.8,4.2}, {"四国",33.65,133.5,3.2},
-    {"九州",32.3,130.5,6.1}, {"沖縄・奄美",26.55,127.2,8.3}
-};
-constexpr MapRange wideAreaRange={"日本周辺",35.2,134.5,27.5};
-unsigned rangeIndex=0;
-constexpr unsigned targetRange=std::size(ranges);
-constexpr unsigned wideRange=std::size(ranges)+1;
-MapRange viewport=ranges[0];
+constexpr MapRange japanOverview={"自動",35.2,134.5,27.5};
+MapRange viewport=japanOverview;
 constexpr double mapAspect=1.12;
 
 // Keep Pacific targets near Japan across the date line.
@@ -593,18 +588,13 @@ void visitArea(const JmaAreas::Area &area,Visit visit) {
     });
 }
 
-void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
+void fitReportTargets(const MapOverlay *regionalMap) {
     constexpr double padding=18.0;
-    const double unit=viewport.height/622.0;
-    const double halfLat=(311-padding)*unit;
-    const double halfLon=(342-padding)*unit/mapAspect;
-    viewport.lon=mapLongitude(viewport.lon);
-    double south=viewport.lat-halfLat, north=viewport.lat+halfLat;
-    double west=viewport.lon-halfLon, east=viewport.lon+halfLon;
+    double south=0,north=0,west=0,east=0;
     bool changed=false;
     auto include=[&](double lat,double lon) {
         lon=mapLongitude(lon);
-        if (focus && !changed) {
+        if (!changed) {
             south=north=lat;
             west=east=lon;
             changed=true;
@@ -614,37 +604,24 @@ void fitReportTargets(bool focus,const MapOverlay *regionalMap) {
         if (lon<west) { west=lon; changed=true; }
         if (lon>east) { east=lon; changed=true; }
     };
-    uint64_t areas=0;
-    if (regionalMap && focus) {
-        for (auto area:regionalMap->details)
-            visitArea(*area,[&](double lat,double lon,bool){include(lat,lon);});
-    }
+    uint64_t areas=regionalMap?regionalMap->prefectures:0;
+    std::vector<const JmaAreas::Area *> details;
+    if (regionalMap) details=regionalMap->details;
     const unsigned members=regionalMap?0:view().groupSize(selected);
     for (unsigned i=0;i<members;++i) {
         const auto &r=view().groupMember(selected,i);
         if ((r.hazard==14 || r.hazard==10) && !warnings.empty()) continue;
         if (r.map.hasCoordinate) include(r.map.latitude,r.map.longitude);
-        if (focus || r.hazard==1 || r.hazard==3 || r.hazard==5 || r.hazard==6) {
-            areas|=r.map.prefectures;
-            for (auto area:r.map.details)
-                visitArea(*area,[&](double lat,double lon,bool){include(lat,lon);});
-        }
+        areas|=r.map.prefectures;
+        details.insert(details.end(),r.map.details.begin(),r.map.details.end());
     }
-    if (areas) for (const auto &ring:JapanMapData::rings) {
-        if (!(areas & (uint64_t{1}<<(ring.prefecture-1)))) continue;
-        for (unsigned i=0;i<ring.count;++i) {
-            const auto &p=JapanMapData::points[ring.start+i];
-            include(p.lat,p.lon);
-        }
-    }
+    visitAutoFitAreas(details,areas,includeRemoteIslands,include);
     if (!changed) return;
-    // Only include GPS once the report has triggered automatic fitting.
-    // Keep the crosshair clear of the north arrow and the coordinate label.
     if (gpsFix) include(gpsLatitude,gpsLongitude);
     const double margin=gpsFix?50.0:padding;
     const double height=622.0*std::fmax((north-south)/(622-2*margin),
                                       (east-west)*mapAspect/(684-2*margin));
-    viewport={focus?"対象拡大":"自動調整",(south+north)/2,(west+east)/2,std::fmax(height,0.25)};
+    viewport={"自動",(south+north)/2,(west+east)/2,std::fmax(height,0.25)};
 }
 
 void mapPoint(double latitude, double longitude, int &x, int &y) {
@@ -657,6 +634,74 @@ bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
     return x>=24 && x<708 && y>=74 && y<696;
+}
+
+struct LandPoint { int x,y; };
+
+// Fill polygon interiors using even-odd crossings, clipping to the map panel.
+template<class Ring,class Point>
+void fillLandRings(const Ring &rings,const Point &points,int offsetX,int offsetY) {
+    std::vector<LandPoint> projected;
+    std::vector<int> crossings;
+    for (const auto &ring:rings) {
+        if (ring.count<3) continue;
+        projected.clear();
+        int minX=INT32_MAX,maxX=INT32_MIN,minY=INT32_MAX,maxY=INT32_MIN;
+        bool crossesSeam=false;
+        double previousLon=0;
+        for (unsigned i=0;i<ring.count;++i) {
+            const auto &p=points[ring.start+i];
+            const double lon=mapLongitude(p.lon);
+            if (i && std::abs(lon-previousLon)>180) crossesSeam=true;
+            previousLon=lon;
+            int x,y;
+            mapPoint(p.lat,p.lon,x,y);
+            projected.push_back({x,y});
+            minX=std::min(minX,x); maxX=std::max(maxX,x);
+            minY=std::min(minY,y); maxY=std::max(maxY,y);
+        }
+        if (crossesSeam || maxX<24 || minX>=708 || maxY<74 || minY>=696) continue;
+        for (int y=std::max(minY,74);y<=std::min(maxY,695);++y) {
+            crossings.clear();
+            for (size_t i=0,j=projected.size()-1;i<projected.size();j=i++) {
+                const auto &a=projected[j],&b=projected[i];
+                if ((a.y<=y && b.y>y) || (b.y<=y && a.y>y)) {
+                    const auto x=a.x+int((int64_t(y-a.y)*(b.x-a.x))/(b.y-a.y));
+                    crossings.push_back(x);
+                }
+            }
+            std::sort(crossings.begin(),crossings.end());
+            for (size_t i=1;i<crossings.size();i+=2) {
+                const int left=std::max(24,crossings[i-1]),right=std::min(707,crossings[i]);
+                if (right>=left) lcd().drawFastHLine(left-offsetX,y-offsetY,right-left+1,mapLand);
+            }
+        }
+    }
+}
+
+void drawLandBackground() {
+    auto render=[](int xOffset,int yOffset) {
+        lcd().fillRoundRect(16-xOffset,66-yOffset,700,638,16,mapSea);
+        fillLandRings(SurroundingMapData::rings,SurroundingMapData::points,xOffset,yOffset);
+        fillLandRings(JapanMapData::rings,JapanMapData::points,xOffset,yOffset);
+    };
+    if (!mapBackgroundAvailable) { render(0,0); return; }
+    static MapRange cached=japanOverview;
+    const double scale=622.0/viewport.height;
+    const bool changed=!mapBackgroundReady ||
+        std::abs(viewport.lat-cached.lat)*scale>0.5 ||
+        std::abs(mapLongitude(viewport.lon)-mapLongitude(cached.lon))*scale*mapAspect>0.5 ||
+        std::abs(viewport.height-cached.height)>viewport.height*0.001;
+    auto *destination=surface;
+    if (changed) {
+        surface=&mapBackground;
+        lcd().fillScreen(bg);
+        render(16,66);
+        surface=destination;
+        cached=viewport;
+        mapBackgroundReady=true;
+    }
+    mapBackground.pushSprite(destination,16,66);
 }
 
 void drawMunicipalBoundaries() {
@@ -677,7 +722,7 @@ void drawMunicipalBoundaries() {
                 int x1,y1,x2,y2;
                 mapPoint(35.0+prevY*0.001,136.0+prevX*0.001,x1,y1);
                 mapPoint(35.0+y*0.001,136.0+x*0.001,x2,y2);
-                if (x1!=x2 || y1!=y2) lcd().drawLine(x1,y1,x2,y2,0x2d4b5e);
+                if (x1!=x2 || y1!=y2) lcd().drawLine(x1,y1,x2,y2,mapMunicipal);
             }
             prevX=x;
             prevY=y;
@@ -743,27 +788,12 @@ void drawJapanMap() {
                     prefectureColors[p]=strongerColor(prefectureColors[p],reportColor(r,p+1));
         }
     }
-    lcd().fillRoundRect(16,66,700,638,16,panel);
-    const bool focus=rangeIndex==targetRange;
-    viewport=rangeIndex==wideRange?wideAreaRange:ranges[focus?0:rangeIndex];
-    if (rangeIndex==1) {
-        if (gpsFix) { viewport.lat=gpsLatitude; viewport.lon=gpsLongitude; }
-        else viewport=ranges[0];
-    }
-    if ((!mapPicker || focus) && view().count) fitReportTargets(focus,category?&combined:nullptr);
+    viewport=japanOverview;
+    if (gpsFix) viewport={"自動",gpsLatitude,gpsLongitude,2.0};
+    if (view().count) fitReportTargets(category?&combined:nullptr);
+    drawLandBackground();
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
     lcd().setClipRect(24,74,684,622);
-    for (const auto &ring : SurroundingMapData::rings) {
-        if (ring.count<2) continue;
-        for (unsigned i=1; i<ring.count; ++i) {
-            const auto &a=SurroundingMapData::points[ring.start+i-1];
-            const auto &b=SurroundingMapData::points[ring.start+i];
-            int x1,y1,x2,y2;
-            mapPoint(a.lat,a.lon,x1,y1);
-            mapPoint(b.lat,b.lon,x2,y2);
-            lcd().drawLine(x1,y1,x2,y2,0x3d6375);
-        }
-    }
     drawMunicipalBoundaries();
     for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
@@ -952,24 +982,7 @@ void drawReport() {
     }
 }
 
-void drawMapPicker() {
-    label(24,20,"地図の表示範囲",ink,24);
-    label(216,22,rangeIndex==1 && !gpsFix?"GPS測位までは全国を表示します":"選択した範囲を自動保存します",muted,20);
-    drawJapanMap();
-    if (demo) label(576,22,"デモ中",amber,20);
-    lcd().fillRoundRect(730,66,261,64,12,rangeIndex==targetRange?green:buttonBg);
-    centered(730,86,261,"対象拡大",rangeIndex==targetRange?bg:ink);
-    lcd().fillRoundRect(1003,66,261,64,12,rangeIndex==wideRange?green:buttonBg);
-    centered(1003,86,261,wideAreaRange.name,rangeIndex==wideRange?bg:ink);
-    for (unsigned i=0;i<std::size(ranges);++i) {
-        const int x=730+(i%2)*273, y=138+(i/2)*72;
-        const bool chosen=i==rangeIndex;
-        lcd().fillRoundRect(x,y,261,64,12,chosen?green:buttonBg);
-        centered(x,y+20,261,ranges[i].name,chosen?bg:ink);
-    }
-    label(736,586,"「対象拡大」は対象と現在地を一緒に表示します",muted,20);
-    navButton(1003,261,"完了",true,true);
-}
+
 
 void drawSettings() {
     lcd().fillRoundRect(554,12,170,58,12,demo?amber:buttonBg);
@@ -983,7 +996,7 @@ void drawSettings() {
     centered(386,99,255,alarmLabels[alarmLevel],alarmLevel?green:muted);
     lcd().fillRoundRect(653,82,150,58,12,alarmLevel?buttonBg:panel);
     centered(653,99,150,"試聴",alarmLevel?ink:muted);
-    button(764,"地図の範囲",true);
+    button(764,includeRemoteIslands?"縮尺 離島含む":"縮尺 離島除く",true);
     label(42,30,"表示する通報",ink,32);
     label(286,38,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
     char summary[48];
@@ -1027,6 +1040,9 @@ void setup() {
     canvas.setPsram(true);
     canvas.setColorDepth(16);
     if (canvas.createSprite(1280,720)) surface=&canvas;
+    mapBackground.setPsram(true);
+    mapBackground.setColorDepth(16);
+    mapBackgroundAvailable=mapBackground.createSprite(700,638)!=nullptr;
     lcd().setTextWrap(false);
     gps.setRxBufferSize(8192);
     gps.begin(115200,SERIAL_8N1,54,53);
@@ -1035,8 +1051,7 @@ void setup() {
     if (savedSound<std::size(updateLabels)) updateSound=static_cast<UpdateSound>(savedSound);
     alarmLevel=preferences.getUChar("alarm",2);
     if (alarmLevel>=std::size(alarmVolumes)) alarmLevel=2;
-    rangeIndex=preferences.getUChar("mapRange",0);
-    if (rangeIndex>wideRange) rangeIndex=0;
+    includeRemoteIslands=preferences.getBool("mapIslands",false);
     displayMask=preferences.getUShort("display",allHazards);
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
@@ -1048,7 +1063,7 @@ void loop() {
     M5.update();
     auto touch=M5.Touch.getDetail();
     const int dx=touch.distanceX(),dy=touch.distanceY();
-    const bool dashboard=!mapPicker && !settingsMode;
+    const bool dashboard=!settingsMode;
     if (dashboard && touch.isPressed()) lastTurn=millis();
     if (dashboard && touch.wasReleased() && touch.base_y>=62 &&
         (abs(dx)>=64 || abs(dy)>=64)) {
@@ -1057,24 +1072,7 @@ void loop() {
     } else if (touch.wasReleased() && abs(dx)<=20 && abs(dy)<=20) {
         touch.x=touch.base_x;
         touch.y=touch.base_y;
-        if (mapPicker) {
-            if (touch.y>=628 && touch.x>=996) {
-                mapPicker=false;
-                lastTurn=millis();
-            } else if (touch.x>=724 && touch.y>=56 && touch.y<134) {
-                rangeIndex=touch.x<997?targetRange:wideRange;
-                preferences.putUChar("mapRange",rangeIndex);
-            } else if (touch.x>=724 && touch.y>=134 && touch.y<570) {
-                const unsigned col=touch.x>=997?1:0;
-                const unsigned row=(touch.y-134)/72;
-                const unsigned i=row*2+col;
-                if (i<std::size(ranges) && i!=rangeIndex) {
-                    rangeIndex=i;
-                    preferences.putUChar("mapRange",rangeIndex);
-                }
-            }
-            dirty=true;
-        } else if (settingsMode) {
+        if (settingsMode) {
             if (touch.y>=12 && touch.y<70 && touch.x>=554 && touch.x<724) {
                 if (!demo) demoReports.load();
                 refreshLive(false);
@@ -1092,7 +1090,8 @@ void loop() {
                 refreshLive(!demo);
                 if (browsing) selectReport(0);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
-                mapPicker=true;
+                includeRemoteIslands=!includeRemoteIslands;
+                preferences.putBool("mapIslands",includeRemoteIslands);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=42 && touch.x<272) {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
@@ -1118,9 +1117,6 @@ void loop() {
                     saveFilter();
                 }
             }
-            dirty=true;
-        } else if (touch.x<722 && touch.y>=62) {
-            mapPicker=true;
             dirty=true;
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
             lastTurn=millis();
@@ -1169,7 +1165,7 @@ void loop() {
         if (live.expire(now)) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
-    if (!mapPicker && !settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
+    if (!settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
         if ((page+1)*rows<lines.size()) { ++page; dirty=true; }
         else {
             const unsigned groups=view().groupCount();
@@ -1181,10 +1177,9 @@ void loop() {
     }
     if (!settingsMode && rx.mt43!=mt43Before) dirty=true;
     if ((!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
-    if (dirty || ((!settingsMode || mapPicker) && now-lastDraw>=1000)) {
+    if (dirty || (!settingsMode && now-lastDraw>=1000)) {
         lcd().fillScreen(bg);
-        if (mapPicker) drawMapPicker();
-        else if (settingsMode) drawSettings();
+        if (settingsMode) drawSettings();
         else {
             statusBar(now);
             drawReport();

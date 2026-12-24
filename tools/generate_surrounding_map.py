@@ -8,7 +8,7 @@ from urllib.request import urlretrieve
 cache = Path(".pio")
 cache.mkdir(exist_ok=True)
 sys.path.insert(0, str(cache / "gis_lib"))
-from shapely.geometry import Polygon, box, shape
+from shapely.geometry import Polygon, shape
 from shapely.ops import unary_union
 
 SOURCE_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_land.geojson"
@@ -34,15 +34,14 @@ for s, c, _ in jp_rings:
             jp_polys.append(poly)
 jp_union = unary_union(jp_polys)
 
-# Clip to the East Asia / western Pacific area around Japan (Korea through Ogasawara).
-bbox = box(116.0, 20.0, 155.0, 52.0)
+# Retain worldwide coastlines so distant reported coordinates have map context.
 data = json.loads(SOURCE_PATH.read_text(encoding="utf-8"))
 
 points = []
 rings = []
 for feature in data["features"]:
     geom = shape(feature["geometry"]).buffer(0)
-    inter = geom.intersection(bbox)
+    inter = geom
     if inter.is_empty:
         continue
     polys = [inter] if inter.geom_type == "Polygon" else [g for g in inter.geoms if g.geom_type == "Polygon"]
@@ -52,14 +51,10 @@ for feature in data["features"]:
         overlap = poly.intersection(jp_union).area / poly.area
         if overlap > 0.5:
             continue
-        simplified = poly.simplify(0.05, preserve_topology=True)
+        simplified = poly.simplify(0.1, preserve_topology=True)
         if simplified.is_empty or simplified.geom_type != "Polygon":
             continue
-        # Clipping closes land polygons along the box. Only export coastline
-        # segments, keeping each open path separate so the renderer won't join them.
         coast = simplified.exterior
-        if coast.intersects(bbox.boundary):
-            coast = coast.difference(bbox.boundary)
         for path in getattr(coast, "geoms", [coast]):
             coords = list(path.coords)
             if len(coords) < 2:
