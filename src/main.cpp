@@ -58,8 +58,14 @@ struct TextLine {
 std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
 std::string issue;
+struct ReportSection {
+    size_t start;
+    std::string title,stamp;
+    uint32_t color;
+};
+std::vector<ReportSection> sections;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
-constexpr int rows = 16;
+constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
@@ -367,7 +373,14 @@ void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
 }
 
 bool isNankaiGroup(unsigned index);
-unsigned pageRows() { return isNankaiGroup(selected)?14:rows; }
+unsigned pageRows() { return isNankaiGroup(selected)?13:rows; }
+
+std::vector<EewRegionRow> headerLines(const std::string &title,int width) {
+    lcd().setFont(&fonts::lgfxJapanGothic_24);
+    return layoutRegionNames(std::vector<std::string>{title},[](const std::string &value) {
+        return lcd().textWidth(value.c_str());
+    },width,width,1);
+}
 
 RegionalDisplay::Category currentCategory() {
     const auto first=page*pageRows();
@@ -459,6 +472,7 @@ void selectReport(unsigned index) {
     selected=index;
     page=0;
     lines.clear();
+    sections.clear();
     warnings.clear();
     issue.clear();
     dirty=true;
@@ -488,10 +502,19 @@ void selectReport(unsigned index) {
         const auto split=body.find('\n');
         if (split!=body.npos) {
             if (!member) issue=body.substr(0,split);
-            else if (!browsing) lines.push_back({std::string(body.substr(0,split)),true,reportColor(report)});
+            const std::string stamp(body.substr(0,split));
             body.remove_prefix(split+1);
+            const auto titleEnd=body.find('\n');
+            const std::string sectionTitle(body.substr(0,titleEnd));
+            sections.push_back({lines.size(),sectionTitle,stamp,reportColor(report)});
+            if (!member && headerLines(sectionTitle,maxLineWidth-1).size()<=2) {
+                if (titleEnd==body.npos) body={};
+                else body.remove_prefix(titleEnd+1);
+            } else if (member && !browsing) {
+                lines.push_back({stamp,true,reportColor(report)});
+            }
         }
-        bool title=true;
+        bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-1).size()>2);
         bool advisory=false;
         bool instruction=false,atLineStart=true;
         const auto headingColor=reportColor(report);
@@ -1034,28 +1057,60 @@ void drawReport() {
     } else {
         const auto &r=view().groupMember(selected,0);
         const auto category=currentCategory();
-        const uint32_t accent=displayColor(category);
+        const size_t first=page*displayRows;
+        const ReportSection *section=nullptr;
+        for (const auto &item:sections) {
+            if (item.start>first) break;
+            section=&item;
+        }
+        const uint32_t accent=category?displayColor(category):section?section->color:displayColor(category);
         char s[112];
-        lcd().fillRoundRect(px+16,80,5,28,2,accent);
-        label(px+30,84,category?lines[page*displayRows].stamp.c_str():issue.c_str(),accent,20);
+        std::string heading;
+        if (category) heading=lines[first].text;
+        else if (section) heading=section->title;
+        else {
+            const auto firstNewline=r.text.find('\n');
+            const auto next=r.text.find('\n',firstNewline==std::string::npos?0:firstNewline+1);
+            if (firstNewline!=std::string::npos)
+                heading=r.text.substr(firstNewline+1,next-firstNewline-1);
+        }
+        lcd().fillRoundRect(px+16,76,pw-32,54,10,accent);
+        const int headingWidth=fullWidth?1202:488;
+        lcd().setFont(&fonts::lgfxJapanGothic_32);
+        if (lcd().textWidth(heading.c_str())<=headingWidth-1) {
+            const int x=px+16+(pw-32-lcd().textWidth(heading.c_str()))/2;
+            label(x,87,heading.c_str(),bg,32);
+            label(x+1,87,heading.c_str(),bg,32);
+        } else {
+            auto wrapped=headerLines(heading,headingWidth-1);
+            if (wrapped.size()>2) {
+                wrapped.resize(2);
+                auto &last=wrapped.back().cells[0];
+                while (!last.empty() && lcd().textWidth((last+"…").c_str())>headingWidth-1) {
+                    size_t offset=last.size()-1;
+                    while (offset && (static_cast<unsigned char>(last[offset])&0xc0)==0x80) --offset;
+                    last.resize(offset);
+                }
+                last+="…";
+            }
+            for (unsigned i=0;i<wrapped.size();++i) {
+                const auto &text=wrapped[i].cells[0];
+                const int x=px+16+(pw-32-lcd().textWidth(text.c_str()))/2;
+                const int y=wrapped.size()==1?91:79+i*24;
+                label(x,y,text.c_str(),bg,24);
+                label(x+1,y,text.c_str(),bg,24);
+            }
+        }
+        lcd().fillRoundRect(px+16,142,5,25,2,accent);
+        label(px+30,145,category?lines[first].stamp.c_str():section?section->stamp.c_str():issue.c_str(),muted,20);
         if (category) {
             snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",regionCount(category));
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
-        centered(px+pw-116,84,102,s,muted,20);
-        if (category) {
-            const auto &heading=lines[page*displayRows].text;
-            lcd().fillRoundRect(px+16,118,pw-32,54,10,accent);
-            lcd().setFont(&fonts::lgfxJapanGothic_32);
-            int size=32;
-            if (lcd().textWidth(heading.c_str())>pw-48) {
-                lcd().setFont(&fonts::lgfxJapanGothic_24);
-                size=lcd().textWidth(heading.c_str())<=pw-48?24:20;
-            }
-            centered(px+16,145-size/2,pw-32,heading.c_str(),bg,size);
-        } else lcd().drawFastHLine(px+16,118,pw-32,rule);
+        centered(px+pw-116,145,102,s,muted,20);
+        lcd().drawFastHLine(px+16,174,pw-32,rule);
         for (unsigned i=category?1:0;i<displayRows && page*displayRows+i<lines.size();++i) {
             const auto &line=lines[page*displayRows+i];
-            const int y=category?180+(i-1)*30:128+i*(fullWidth?36:32);
+            const int y=category?181+(i-1)*30:181+i*(fullWidth?36:32);
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
                     if (name.empty()) return;
