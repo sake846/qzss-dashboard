@@ -11,7 +11,8 @@ cache.mkdir(exist_ok=True)
 sys.path.insert(0, str(cache / "gis_lib"))
 import numpy as np
 import shapefile
-from shapely import LineString
+from shapely import LineString, union_all
+from shapely.geometry import shape as make_geometry
 
 sources = {
     "20190125_AreaForecastLocalEEW": 1,
@@ -23,23 +24,31 @@ sources = {
     "20190125_AreaMarineAJ": 14,
 }
 areas = {}
+prefecture_geometries = {}
 for name, hazard in sources.items():
     path = cache / (name + ".zip")
     if not path.exists():
         urlretrieve("https://www.data.jma.go.jp/developer/gis/" + name + "_GIS.zip", path)
     with ZipFile(path) as archive:
         dbf = next(n for n in archive.namelist() if n.endswith(".dbf"))
-        records = shapefile.Reader(dbf=BytesIO(archive.read(dbf))).records()
+        dbf_data = archive.read(dbf)
         data = archive.read(dbf[:-3] + "shp")
+        reader = shapefile.Reader(shp=BytesIO(data), dbf=BytesIO(dbf_data))
+        records = reader.records()
+        geometry_shapes = reader.iterShapes() if hazard == 8 else None
     # Read multipart XY arrays directly to avoid millions of Python point objects.
     offset = 100
     eew = sorted(int(r[0]) for r in records) if hazard == 1 else []
     for record in records:
+        geometry = next(geometry_shapes) if geometry_shapes is not None else None
         start = offset + 8
         offset = start + 2 * struct.unpack_from(">I", data, offset + 4)[0]
         if not record[0].isdigit():
             continue
         code = int(record[0])
+        if hazard == 8:
+            prefecture = int(record[0][:2])
+            prefecture_geometries.setdefault(prefecture, []).append(make_geometry(geometry.__geo_interface__))
         if hazard == 1:
             code = eew.index(code) + (1 if code < 9900 else 57)
         if "1saibun" in name and code not in (130010,130020,130030,130040):
@@ -50,7 +59,7 @@ for name, hazard in sources.items():
         indices = np.frombuffer(data, "<i4", parts, start+44).tolist() + [count]
         xy = np.frombuffer(data, "<f8", count*2, start+44+parts*4).reshape(-1,2)
         paths = []
-        tolerance = 0.003 if hazard == 8 else 0.012
+        tolerance = 0.001 if hazard == 8 else 0.012
         for a,b in zip(indices,indices[1:]):
             points = xy[a:b]
             if len(points)<2:
@@ -66,6 +75,33 @@ for name, hazard in sources.items():
             paths = [np.rint(xy[:1]*1000).astype(int)]
         areas.setdefault((hazard,code),[]).extend(paths)
     print(name, len(records), flush=True)
+
+# Derive shared prefecture borders from the same JMA municipality polygons used
+# for the detailed boundaries so both levels line up in the close map view.
+prefectures = sorted(prefecture_geometries)
+prefecture_shapes = [union_all(prefecture_geometries[prefecture]) for prefecture in prefectures]
+prefecture_edges = [shape.boundary for shape in prefecture_shapes]
+prefecture_paths = []
+
+def collect_prefecture_paths(geometry):
+    if geometry.is_empty:
+        return
+    if geometry.geom_type in ("LineString", "LinearRing"):
+        line = geometry.simplify(0.001, preserve_topology=False)
+        if line.geom_type == "LineString" and len(line.coords) >= 2 and line.length >= 0.001:
+            prefecture_paths.append(line)
+    elif hasattr(geometry, "geoms"):
+        for part in geometry.geoms:
+            collect_prefecture_paths(part)
+
+for i, first in enumerate(prefecture_edges):
+    first_bounds = first.bounds
+    for second in prefecture_edges[i + 1:]:
+        second_bounds = second.bounds
+        if (first_bounds[0] > second_bounds[2] or second_bounds[0] > first_bounds[2] or
+                first_bounds[1] > second_bounds[3] or second_bounds[1] > first_bounds[3]):
+            continue
+        collect_prefecture_paths(first.intersection(second))
 
 # Additional DCR codes that designate a union of several JMA areas.
 for code, children in {
@@ -111,4 +147,31 @@ inline constexpr int16_t paths[] = {
     for row in index:
         out.write("{%d,%d,%d},\n"%row)
     out.write("};\n}\n")
+
+with open("src/JmaPrefectureBoundaries.h", "w", encoding="utf8") as out:
+    out.write("""// Shared prefecture borders derived from JMA municipality polygons.
+#pragma once
+#include <cstdint>
+namespace JmaPrefectureBoundaries {
+struct Point { int16_t x, y; };
+struct Path { uint32_t start, count; };
+inline constexpr Point points[] = {
+""")
+    paths = []
+    points = []
+    for line in prefecture_paths:
+        coordinates = np.rint(np.asarray(line.coords) * 1000).astype(int)
+        coordinates -= np.array([136000, 35000])
+        if len(coordinates) < 2:
+            continue
+        start = len(points)
+        points.extend((int(x), int(y)) for x, y in coordinates)
+        paths.append((start, len(coordinates)))
+    for x, y in points:
+        out.write("{%d,%d},\n" % (x, y))
+    out.write("};\ninline constexpr Path paths[] = {\n")
+    for start, count in paths:
+        out.write("{%d,%d},\n" % (start, count))
+    out.write("};\n}\n")
+print(len(paths), "prefecture border paths,", len(points), "points")
 print(len(index), "areas,",pos*2,"bytes of paths")
