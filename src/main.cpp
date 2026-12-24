@@ -14,6 +14,7 @@
 #include "SurroundingMapData.h"
 #include "MapFit.h"
 #include "MapShade.h"
+#include "CameraLight.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -166,12 +167,74 @@ constexpr FilterOption filterOptions[] = {
 };
 Preferences preferences;
 uint16_t displayMask = allHazards;
-constexpr uint8_t alarmVolumes[]={0,64,120,190};
+constexpr uint8_t soundVolumes[]={0,64,120,190};
 constexpr const char *alarmLabels[]={"警報音  オフ","警報音  小","警報音  中","警報音  大"};
+constexpr const char *updateVolumeLabels[]={"更新音  小","更新音  中","更新音  大"};
+unsigned updateLevel=1;
 unsigned alarmLevel=2;
 enum class UpdateSound : uint8_t { Off, Local, Visible };
 UpdateSound updateSound=UpdateSound::Visible;
 constexpr const char *updateLabels[]={"更新音  オフ","更新音  現在地のみ","更新音  表示対象すべて"};
+unsigned manualBrightness=80,activeBrightness=0;
+enum class Dimming : uint8_t { Manual, Clock, Camera };
+Dimming dimming=Dimming::Manual;
+CameraLight cameraLight;
+int lightReading=-1;
+bool cameraFailed=false;
+unsigned cameraPercent=0;
+uint32_t lastDimStep=0;
+
+void updateCameraLight(uint32_t now) {
+    const int sample=cameraLight.poll(now);
+    if (!sample) return;
+    cameraFailed=sample<0;
+    if (cameraFailed) {
+        lightReading=-1;
+        cameraPercent=0;
+        Serial.println("Camera metering failed, retry in 10s");
+    } else {
+        const int raw=sample-1;
+        lightReading=lightReading<0?raw:(lightReading+2*raw+1)/3;
+        // RAW8 thresholds are provisional and depend on the lens and placement.
+        constexpr unsigned levels[]={10,25,50,75,100};
+        constexpr int boundaries[]={10,28,72,150};
+        unsigned band=0;
+        while (band<std::size(boundaries) && lightReading>=boundaries[band]) ++band;
+        if (!cameraPercent || (levels[band]>cameraPercent && lightReading>=boundaries[band-1]+3)
+            || (levels[band]<cameraPercent && lightReading<boundaries[band]-3))
+            cameraPercent=levels[band];
+    }
+    if (settingsMode) dirty=true;
+}
+
+void applyBrightness() {
+    unsigned percent=manualBrightness;
+    if (dimming==Dimming::Camera && cameraPercent) {
+        percent=cameraPercent;
+        if (activeBrightness+5<percent) percent=activeBrightness+5;
+        if (percent+5<activeBrightness) percent=activeBrightness-5;
+    } else if (dimming!=Dimming::Manual && synced) {
+        const time_t now=time(nullptr);
+        tm local{};
+        localtime_r(&now,&local);
+        const int hour=local.tm_hour;
+        percent=hour<7 || hour>=22?20:hour<18?80:40;
+    }
+    if (activeBrightness==percent) return;
+    activeBrightness=percent;
+    M5.Display.setBrightness((percent*255+50)/100);
+    if (settingsMode) dirty=true;
+}
+
+void setDimming(Dimming mode) {
+    cameraLight.cancel();
+    cameraFailed=false;
+    lightReading=-1;
+    cameraPercent=0;
+    dimming=mode;
+    preferences.putUChar("dimming",static_cast<uint8_t>(mode));
+    applyBrightness();
+}
 unsigned tonesLeft=0;
 uint32_t lastTone=0;
 uint32_t lastFix=0;
@@ -251,14 +314,14 @@ bool urgent(const Report &r) {
 
 void startAlarm() {
     if (!alarmLevel) return;
-    M5.Speaker.setVolume(alarmVolumes[alarmLevel]);
+    M5.Speaker.setVolume(soundVolumes[alarmLevel]);
     tonesLeft=6;
     lastTone=millis()-250u;
 }
 
 void playUpdateSound() {
     if (tonesLeft || M5.Speaker.isPlaying(0)) return;
-    M5.Speaker.setVolume(alarmVolumes[1]);
+    M5.Speaker.setVolume(soundVolumes[updateLevel]);
     if (!M5.Speaker.tone(660,125,0,true)) Serial.println("Update sound playback failed");
 }
 
@@ -1269,20 +1332,32 @@ void drawReport() {
 
 
 void drawSettings() {
-    lcd().fillRoundRect(554,12,170,58,12,demo?amber:buttonBg);
-    centered(554,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber);
+    lcd().fillRoundRect(190,12,170,58,12,demo?amber:buttonBg);
+    centered(190,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber);
     const bool enabledUpdate=updateSound!=UpdateSound::Off;
     lcd().fillRoundRect(912,12,340,58,12,buttonBg);
     centered(912,29,340,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted);
-    lcd().fillRoundRect(740,12,158,58,12,enabledUpdate?buttonBg:panel);
-    centered(740,29,158,"更新音試聴",enabledUpdate?ink:muted);
+    lcd().fillRoundRect(386,12,255,58,12,buttonBg);
+    centered(386,29,255,updateVolumeLabels[updateLevel-1],enabledUpdate?green:muted);
+    lcd().fillRoundRect(653,12,150,58,12,enabledUpdate?buttonBg:panel);
+    centered(653,29,150,"試聴",enabledUpdate?ink:muted);
     lcd().fillRoundRect(386,82,255,58,12,buttonBg);
     centered(386,99,255,alarmLabels[alarmLevel],alarmLevel?green:muted);
     lcd().fillRoundRect(653,82,150,58,12,alarmLevel?buttonBg:panel);
     centered(653,99,150,"試聴",alarmLevel?ink:muted);
     button(764,includeRemoteIslands?"縮尺 離島含む":"縮尺 離島除く",true);
-    label(42,30,"表示する通報",ink,32);
-    label(286,38,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
+    label(42,26,"設定",ink,32);
+    label(42,588,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
+    label(386,588,gpsFix?"警報音は現在地の対象通報のみ":"GPS測位待ち・警報音は停止中",gpsFix?muted:amber,20);
+    if (dimming==Dimming::Camera) {
+        char status[80];
+        if (cameraFailed) snprintf(status,sizeof status,"カメラ取得失敗・%s",synced?"時刻調光中":"手動値を使用");
+        else if (lightReading<0) snprintf(status,sizeof status,"カメラ測定中");
+        else snprintf(status,sizeof status,"明るさ指標 %d / 255   目標 %u%%",lightReading,cameraPercent);
+        label(820,588,status,cameraFailed?amber:infoBlue,20);
+    } else if (dimming==Dimming::Clock)
+        label(820,588,!synced?"時刻同期まで手動の明るさを使用":
+              activeBrightness==80?"昼  7時～18時":activeBrightness==40?"夕方  18時～22時":"夜  22時～翌7時",infoBlue,20);
     char summary[48];
     snprintf(summary,sizeof summary,"%u / 12 種を表示",unsigned(__builtin_popcount(displayMask & allHazards)));
     label(42,101,summary,green);
@@ -1302,7 +1377,13 @@ void drawSettings() {
     char timer[52]="自動切替   オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"自動切替   %u秒",intervals[intervalIndex]);
     button(42,timer,true);
-    label(292,650,gpsFix?"警報音は現在地の対象通報のみ":"GPS測位待ち・警報音は停止中",gpsFix?muted:amber,20);
+    char brightness[40];
+    snprintf(brightness,sizeof brightness,"明るさ  %u%%",activeBrightness);
+    lcd().fillRoundRect(288,626,210,70,14,buttonBg);
+    centered(288,648,210,brightness,ink);
+    const bool manual=dimming==Dimming::Manual;
+    lcd().fillRoundRect(514,626,234,70,14,manual?buttonBg:green);
+    centered(514,648,234,manual?"手動調光":dimming==Dimming::Clock?"時刻調光":"カメラ調光",manual?ink:bg);
     button(1028,"完了",true,true);
 }
 
@@ -1334,7 +1415,14 @@ void setup() {
     const auto savedSound=preferences.getUChar("updateSound",static_cast<uint8_t>(updateSound));
     if (savedSound<std::size(updateLabels)) updateSound=static_cast<UpdateSound>(savedSound);
     alarmLevel=preferences.getUChar("alarm",2);
-    if (alarmLevel>=std::size(alarmVolumes)) alarmLevel=2;
+    if (alarmLevel>=std::size(soundVolumes)) alarmLevel=2;
+    updateLevel=preferences.getUChar("updateLevel",1);
+    if (!updateLevel || updateLevel>=std::size(soundVolumes)) updateLevel=1;
+    manualBrightness=preferences.getUChar("brightness",80);
+    if (!manualBrightness || manualBrightness>100 || manualBrightness%20) manualBrightness=80;
+    const auto mode=preferences.getUChar("dimming",preferences.getBool("autoBright",false)?1:0);
+    if (mode<=2) dimming=static_cast<Dimming>(mode);
+    applyBrightness();
     includeRemoteIslands=preferences.getBool("mapIslands",false);
     displayMask=preferences.getUShort("display",allHazards);
     intervalIndex=preferences.getUChar("rotation",3);
@@ -1360,7 +1448,7 @@ void loop() {
             receiverDetails=false;
             dirty=true;
         } else if (settingsMode) {
-            if (touch.y>=12 && touch.y<70 && touch.x>=554 && touch.x<724) {
+            if (touch.y>=12 && touch.y<70 && touch.x>=190 && touch.x<360) {
                 if (!demo) demoReports.load();
                 refreshLive(false);
                 demo=!demo;
@@ -1370,12 +1458,21 @@ void loop() {
                 const auto mode=(static_cast<unsigned>(updateSound)+1)%std::size(updateLabels);
                 updateSound=static_cast<UpdateSound>(mode);
                 preferences.putUChar("updateSound",mode);
-            } else if (touch.y>=12 && touch.y<70 && touch.x>=740 && touch.x<898) {
+            } else if (touch.y>=12 && touch.y<70 && touch.x>=386 && touch.x<641) {
+                updateLevel=updateLevel%std::size(updateVolumeLabels)+1;
+                preferences.putUChar("updateLevel",updateLevel);
+            } else if (touch.y>=12 && touch.y<70 && touch.x>=653 && touch.x<803) {
                 if (updateSound!=UpdateSound::Off) playUpdateSound();
             } else if (touch.y>=626 && touch.y<696 && touch.x>=1028) {
                 settingsMode=false;
                 refreshLive(!demo);
                 if (browsing) selectReport(0);
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=288 && touch.x<498) {
+                manualBrightness=(activeBrightness/20%5+1)*20;
+                preferences.putUChar("brightness",manualBrightness);
+                setDimming(Dimming::Manual);
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=514 && touch.x<748) {
+                setDimming(static_cast<Dimming>((static_cast<unsigned>(dimming)+1)%3));
             } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
                 includeRemoteIslands=!includeRemoteIslands;
                 preferences.putBool("mapIslands",includeRemoteIslands);
@@ -1383,7 +1480,7 @@ void loop() {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
             } else if (touch.y>=82 && touch.y<140 && touch.x>=386 && touch.x<641) {
-                alarmLevel=(alarmLevel+1)%std::size(alarmVolumes);
+                alarmLevel=(alarmLevel+1)%std::size(soundVolumes);
                 preferences.putUChar("alarm",alarmLevel);
                 tonesLeft=0;
                 M5.Speaker.stop(0);
@@ -1450,6 +1547,11 @@ void loop() {
     }
     uint32_t now=millis();
     updateAlarm(now);
+    if (dimming==Dimming::Camera) updateCameraLight(now);
+    if (dimming!=Dimming::Manual && now-lastDimStep>=250) {
+        lastDimStep=now;
+        applyBrightness();
+    }
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
         if (live.expire(now)) refreshLive(false);
