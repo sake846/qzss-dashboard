@@ -28,6 +28,7 @@ bool includeRemoteIslands=false;
 bool browsing=false;
 uint32_t lastTurn=0, lastExpiry=0;
 constexpr unsigned intervals[]={0,5,10,15,30,60};
+constexpr int touchTapSlop=40,touchSwipeThreshold=48;
 unsigned intervalIndex=3;
 const ReportList &view() {
     if (demo) return demoReports;
@@ -44,6 +45,8 @@ unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
 bool receiverDetails=false;
 bool settingsButtonPendingRelease=false;
+bool mapZoomed=false;
+double mapZoomLatitude=0,mapZoomLongitude=0,mapZoomHeight=2.0;
 double gpsLatitude = 0, gpsLongitude = 0;
 uint32_t lastByte, lastConfig, lastDraw;
 struct TextLine {
@@ -1069,6 +1072,7 @@ void drawJapanMap() {
     viewport=japanOverview;
     if (gpsFix) viewport={"自動",gpsLatitude,gpsLongitude,2.0};
     if (view().count) fitReportTargets(category?&combined:nullptr);
+    if (mapZoomed) viewport={"手動",mapZoomLatitude,mapZoomLongitude,mapZoomHeight};
     drawLandBackground();
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
     lcd().setClipRect(24+mapShiftX,74,684,622);
@@ -1464,6 +1468,10 @@ void loop() {
     auto touch=M5.Touch.getDetail();
     const int dx=touch.distanceX(),dy=touch.distanceY();
     const bool dashboard=!settingsMode;
+    const bool fullWidthBody=isNankaiGroup(selected);
+    const bool swipeArea=dashboard && !receiverDetails &&
+        touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
+        touch.base_y>=66 && touch.base_y<704;
     if (dashboard && touch.isPressed()) lastTurn=millis();
     if (dashboard && !receiverDetails && touch.wasPressed() &&
         touch.y>=4 && touch.y<62 && touch.x>=1158 && touch.x<1272) {
@@ -1473,11 +1481,12 @@ void loop() {
     }
     if (settingsButtonPendingRelease && touch.wasReleased()) {
         settingsButtonPendingRelease=false;
-    } else if (dashboard && touch.wasReleased() && touch.base_y>=62 &&
-        (abs(dx)>=64 || abs(dy)>=64)) {
+    } else if (swipeArea && touch.wasReleased() &&
+        (abs(dx)>=touchSwipeThreshold || abs(dy)>=touchSwipeThreshold)) {
         if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextGroup:Move::previousGroup);
         else if (abs(dy)*2>=abs(dx)*3) navigate(dy<0?Move::nextPage:Move::previousPage);
-    } else if (touch.wasReleased() && abs(dx)<=20 && abs(dy)<=20) {
+    } else if (touch.wasReleased() &&
+               (!swipeArea || (abs(dx)<=touchTapSlop && abs(dy)<=touchTapSlop))) {
         touch.x=touch.base_x;
         touch.y=touch.base_y;
         if (receiverDetails) {
@@ -1547,10 +1556,25 @@ void loop() {
             else browsing=!browsing;
             selectReport(0);
             dirty=true;
+        } else if (!fullWidthBody && touch.y>=74 && touch.y<696 &&
+                   touch.x>=572 && touch.x<1256) {
+            if (mapZoomed) {
+                mapZoomed=false;
+            } else {
+                const double scale=622.0/viewport.height;
+                mapZoomLatitude=viewport.lat+(385.0-touch.y)/scale;
+                mapZoomLongitude=mapLongitude(viewport.lon)+
+                    (touch.x-(366+mapShiftX))/(scale*mapAspect);
+                if (mapZoomLongitude>180) mapZoomLongitude-=360;
+                if (mapZoomLongitude< -180) mapZoomLongitude+=360;
+                mapZoomHeight=std::min(viewport.height,2.0);
+                mapZoomed=true;
+            }
+            dirty=true;
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             dirty=true;
-        } else if (touch.y>=62 && (isNankaiGroup(selected) || touch.x<564)) {
+        } else if (touch.y>=62 && (fullWidthBody || touch.x<564)) {
             advanceReport();
         }
     }
