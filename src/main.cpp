@@ -43,6 +43,7 @@ lgfx::LovyanGFX &lcd() { return *surface; }
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
 bool receiverDetails=false;
+bool settingsButtonPendingRelease=false;
 double gpsLatitude = 0, gpsLongitude = 0;
 uint32_t lastByte, lastConfig, lastDraw;
 struct TextLine {
@@ -714,7 +715,7 @@ void statusBar(uint32_t now) {
     for (int i=0;i<4;++i) lcd().fillRoundRect(22+i*6,34-i*4,4,7+i*4,1,bg);
     label(60,20,"みちびき 災危通報",ink,24);
 
-    lcd().fillRoundRect(278,12,624,40,10,panel);
+    lcd().fillRoundRect(278,12,770,40,10,panel);
     auto metric=[](int x,const char *text,uint32_t color) {
         lcd().fillCircle(x,32,4,color);
         label(x+11,22,text,color,20);
@@ -738,12 +739,13 @@ void statusBar(uint32_t now) {
 
     time_t t=time(nullptr);
     if (synced) strftime(s,sizeof s,"%H:%M:%S",localtime(&t));
-    centered(900,22,106,synced?s:"時刻待機",ink,20);
+    lcd().drawFastVLine(907,20,24,rule);
+    centered(912,22,96,synced?s:"時刻待機",ink,20);
     const auto batteryPresence=M5.Power.getBatteryPresence();
     if (batteryPresence==decltype(batteryPresence)::present) {
         const int batteryLevel=M5.Power.getBatteryLevel();
         const bool charging=M5.Power.isCharging();
-        constexpr int batteryX=1015,batteryY=22;
+        constexpr int batteryX=1015,batteryY=24;
         const uint32_t batteryColor=charging?green:(batteryLevel<=20?amber:muted);
         lcd().drawRoundRect(batteryX,batteryY,21,16,3,batteryColor);
         lcd().fillRoundRect(batteryX+21,batteryY+5,3,6,2,batteryColor);
@@ -1463,7 +1465,15 @@ void loop() {
     const int dx=touch.distanceX(),dy=touch.distanceY();
     const bool dashboard=!settingsMode;
     if (dashboard && touch.isPressed()) lastTurn=millis();
-    if (dashboard && touch.wasReleased() && touch.base_y>=62 &&
+    if (dashboard && !receiverDetails && touch.wasPressed() &&
+        touch.y>=4 && touch.y<62 && touch.x>=1158 && touch.x<1272) {
+        settingsMode=true;
+        settingsButtonPendingRelease=true;
+        dirty=true;
+    }
+    if (settingsButtonPendingRelease && touch.wasReleased()) {
+        settingsButtonPendingRelease=false;
+    } else if (dashboard && touch.wasReleased() && touch.base_y>=62 &&
         (abs(dx)>=64 || abs(dy)>=64)) {
         if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextGroup:Move::previousGroup);
         else if (abs(dy)*2>=abs(dx)*3) navigate(dy<0?Move::nextPage:Move::previousPage);
