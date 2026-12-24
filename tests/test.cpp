@@ -2,6 +2,7 @@
 #include "DemoReports.h"
 #include "EewLayout.h"
 #include "MapFit.h"
+#include "MapShade.h"
 #include "SurroundingMapData.h"
 #include <cassert>
 #include <cstdio>
@@ -24,6 +25,21 @@ const char *samples[] = {
     "$QZQSM,55,53AFF65C1180004BB800000000000000000000000000000000000010241C26C*75",
 };
 int main() {
+    {
+        MapShade shade;
+        shade.edge(-10,70,-10,700);
+        shade.edge(740,700,740,70);
+        shade.edge(80,100,80,120);
+        shade.edge(120,120,120,100);
+        int pixels=0;
+        shade.paint([&](int x,int y,int width) {
+            assert(x>=24 && x+width<=708 && y>=74 && y<696);
+            assert(y<100 || y>=120 || x+width<=80 || x>=120);
+            pixels+=width;
+        });
+        assert(pixels==684*622-40*20);
+        shade.paint([](int,int,int){ assert(false); });
+    }
     _putenv_s("TZ","JST-9");
     _tzset();
     Receiver r;

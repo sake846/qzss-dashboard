@@ -13,6 +13,7 @@
 #include "JapanMapData.h"
 #include "SurroundingMapData.h"
 #include "MapFit.h"
+#include "MapShade.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -69,10 +70,10 @@ constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
-constexpr uint32_t warningRed=0xff8c1a, advisoryGold=0xffe033, clearGreen=0x82c7a5;
+constexpr uint32_t warningRed=0xff6262, advisoryGold=0xffc233, clearGreen=0x82c7a5;
 // M5GFX treats signed integer literals as RGB565. Use uint32_t for RGB888 colors.
 constexpr uint32_t mapSea=0x12364a, mapLand=0x294047;
-constexpr uint32_t mapMunicipal=0x2d4b5e;
+constexpr uint32_t mapMunicipal=0x688899, mapPrefecture=0x89c4d8;
 
 uint32_t categoryColor(RegionalDisplay::Category c) {
     if (c.cleared || c.cancelled) return clearGreen;
@@ -515,13 +516,11 @@ void selectReport(unsigned index) {
             }
         }
         bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-1).size()>2);
-        bool advisory=false;
         bool instruction=false,atLineStart=true;
         const auto headingColor=reportColor(report);
         std::string line;
         auto flush=[&]() {
-            if (line.find("＜津波注意報＞")!=std::string::npos) advisory=true;
-            auto color=advisory && !useTrainingColors(report)?advisoryGold:title?headingColor:0u;
+            auto color=title?headingColor:0u;
             if (report.hazard==11 && !useTrainingColors(report) && headingColor!=clearGreen) {
                 if (line.find("氾濫危険情報")!=line.npos || line.find("氾濫発生情報")!=line.npos) color=warningRed;
                 else if (line.find("氾濫警戒情報")!=line.npos) color=advisoryGold;
@@ -581,7 +580,6 @@ void selectReport(unsigned index) {
                     body.remove_prefix(group->original.size());
                     if (!body.empty()) body.remove_prefix(1);
                     title=false;
-                    advisory=false;
                     atLineStart=true;
                     continue;
                 }
@@ -603,7 +601,6 @@ void selectReport(unsigned index) {
                     body.remove_prefix(raw.size());
                     if (!body.empty()) body.remove_prefix(1);
                     title=false;
-                    advisory=false;
                     atLineStart=true;
                     continue;
                 }
@@ -615,7 +612,7 @@ void selectReport(unsigned index) {
             while (n<body.size() && (body[n]&0xc0)==0x80) ++n;
             auto glyph=body.substr(0,n);
             body.remove_prefix(n);
-            if (glyph=="\n") { flush(); title=false; advisory=false; atLineStart=true; continue; }
+            if (glyph=="\n") { flush(); title=false; atLineStart=true; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
             if (lcd().textWidth(line.c_str())>maxLineWidth) {
@@ -929,6 +926,53 @@ void drawJapanMap() {
     drawLandBackground();
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
     lcd().setClipRect(24,74,684,622);
+    auto detailColor=[&](const JmaAreas::Area *area) {
+        if (category || subdued) return areaColor;
+        uint32_t stroke=0;
+        const auto size=view().groupSize(selected);
+        for (unsigned i=0;i<size;++i) {
+            const auto &r=view().groupMember(selected,i);
+            const auto &details=r.map.details;
+            if (std::find(details.begin(),details.end(),area)==details.end()) continue;
+            stroke=strongerColor(stroke,reportColor(r));
+            if (stroke==warningRed) break;
+        }
+        return stroke;
+    };
+    if (combined.prefectures || !combined.details.empty()) {
+        MapShade shade;
+        auto paint=[&](uint32_t base,uint32_t stroke) {
+            // Blend 20% of the outline color into the underlying land or sea.
+            uint32_t tint=0;
+            for (int shift:{0,8,16})
+                tint|=((4*((base>>shift)&255)+((stroke>>shift)&255))/5)<<shift;
+            shade.paint([&](int x,int y,int width){ lcd().drawFastHLine(x,y,width,tint); });
+        };
+        for (const auto &ring:JapanMapData::rings) {
+            if (!(combined.prefectures & (uint64_t{1}<<(ring.prefecture-1))) || ring.count<3) continue;
+            int px=0,py=0;
+            for (unsigned i=0;i<=ring.count;++i) {
+                const auto &p=JapanMapData::points[ring.start+(i==ring.count?0:i)];
+                int x,y;
+                mapPoint(p.lat,p.lon,x,y);
+                if (i) shade.edge(px,py,x,y);
+                px=x; py=y;
+            }
+            paint(mapLand,category?areaColor:prefectureColors[ring.prefecture-1]);
+        }
+        for (auto area:combined.details) {
+            const auto hazard=area->key/10000000;
+            if (hazard==5) continue; // Open coastal paths have no interior.
+            int px=0,py=0;
+            visitArea(*area,[&](double lat,double lon,bool first) {
+                int x,y;
+                mapPoint(lat,lon,x,y);
+                if (!first) shade.edge(px,py,x,y);
+                px=x; py=y;
+            });
+            paint(hazard==14?mapSea:mapLand,detailColor(area));
+        }
+    }
     drawMunicipalBoundaries();
     for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
@@ -939,22 +983,11 @@ void drawJapanMap() {
             mapPoint(a.lat,a.lon,x1,y1);
             mapPoint(b.lat,b.lon,x2,y2);
             const bool selectedRegion=overlay && (overlay->prefectures&(uint64_t{1}<<(ring.prefecture-1)));
-            lcd().drawLine(x1,y1,x2,y2,selectedRegion?(category?areaColor:prefectureColors[ring.prefecture-1]):0x6199ae);
+            lcd().drawLine(x1,y1,x2,y2,selectedRegion?(category?areaColor:prefectureColors[ring.prefecture-1]):mapPrefecture);
         }
     }
     for (auto area:combined.details) {
-        uint32_t stroke=areaColor;
-        if (!category && !subdued) {
-            stroke=0;
-            const auto size=view().groupSize(selected);
-            for (unsigned i=0;i<size;++i) {
-                const auto &r=view().groupMember(selected,i);
-                const auto &details=r.map.details;
-                if (std::find(details.begin(),details.end(),area)==details.end()) continue;
-                stroke=strongerColor(stroke,reportColor(r));
-                if (stroke==warningRed) break;
-            }
-        }
+        const auto stroke=detailColor(area);
         int px=0,py=0;
         visitArea(*area,[&](double lat,double lon,bool first) {
             int x,y;
@@ -1108,9 +1141,25 @@ void drawReport() {
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
         centered(px+pw-116,145,102,s,muted,20);
         lcd().drawFastHLine(px+16,174,pw-32,rule);
-        for (unsigned i=category?1:0;i<displayRows && page*displayRows+i<lines.size();++i) {
-            const auto &line=lines[page*displayRows+i];
-            const int y=category?181+(i-1)*30:181+i*(fullWidth?36:32);
+        const size_t start=first+(category?1:0);
+        size_t end=std::min(lines.size(),first+displayRows);
+        while (end>start && lines[end-1].text.empty()) --end;
+        // Leave space above headings and instructions, keeping wrapped text together.
+        int weight=0;
+        auto gapWeight=[&](size_t i) {
+            if (i==start) return 0;
+            if (lines[i].continuation) return 0;
+            if (lines[i].title || (lines[i].instruction && !lines[i-1].instruction)) return 2;
+            return 1;
+        };
+        for (size_t i=start;i<end;++i) weight+=gapWeight(i);
+        const int pitch=fullWidth?36:32;
+        const int spare=std::min(16*weight,464-int(end-start)*pitch);
+        int offset=0;
+        for (size_t i=start;i<end;++i) {
+            const auto &line=lines[i];
+            offset+=gapWeight(i);
+            const int y=182+int(i-start)*pitch+(weight?spare*offset/weight:0);
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
                     if (name.empty()) return;
