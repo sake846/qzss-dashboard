@@ -414,7 +414,7 @@ class Receiver : public ReportList {
 public:
     unsigned qsm = 0, valid = 0, mt43 = 0, badNmea = 0, badFrame = 0, failed = 0;
     unsigned sv = 0, mt = 0;
-    uint32_t lastValid = 0, lastQsm = 0;
+    uint32_t lastValid = 0, lastQsm = 0, lastMt43 = 0;
     // True only for a newly decoded bulletin.
     bool feed(uint8_t byte, uint32_t now, time_t reference=0) {
         using namespace QzssDcr;
@@ -438,6 +438,7 @@ public:
         mt = frame[1] >> 2;
         if (mt != 43) return false;
         ++mt43;
+        lastMt43 = now;
         const uint8_t hazard = static_cast<uint8_t>(getBits(frame, 17, 4));
         if (!(displayMask & (1u << hazard))) return false;
         auto id = reportId(frame);

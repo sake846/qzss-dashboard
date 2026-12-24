@@ -41,6 +41,7 @@ lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
+bool receiverDetails=false;
 double gpsLatitude = 0, gpsLongitude = 0;
 uint32_t lastByte, lastConfig, lastDraw;
 struct TextLine {
@@ -674,15 +675,22 @@ void statusBar(uint32_t now) {
         lcd().fillCircle(x,32,4,color);
         label(x+11,22,text,color,20);
     };
-    metric(292,live?"UART":"UART待",live?green:muted);
-    snprintf(s,sizeof s,"QSM %u",rx.qsm);
-    metric(386,s,qsm?green:muted);
-    if (l1s) snprintf(s,sizeof s,"L1S J%02u MT%u",rx.sv,rx.mt);
-    metric(506,l1s?s:"L1S 待機",l1s?green:muted);
+    metric(292,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
+    metric(420,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
+    if (rx.sv) snprintf(s,sizeof s,"J%02u",rx.sv);
+    else snprintf(s,sizeof s,"衛星 --");
+    metric(548,s,l1s?ink:muted);
     snprintf(s,sizeof s,"MT43 %u",rx.mt43);
-    metric(694,s,rx.mt43?ink:muted);
-    snprintf(s,sizeof s,"破棄 %u",rx.badNmea+rx.badFrame);
-    metric(802,s,rx.badNmea+rx.badFrame?amber:muted);
+    metric(622,s,rx.mt43?ink:muted);
+    if (!rx.mt43) snprintf(s,sizeof s,"未受信");
+    else {
+        const unsigned seconds=(now-rx.lastMt43)/1000;
+        if (seconds<60) snprintf(s,sizeof s,"%u秒前",seconds);
+        else if (seconds<3600) snprintf(s,sizeof s,"%u分前",seconds/60);
+        else snprintf(s,sizeof s,"%u時間前",seconds/3600);
+    }
+    metric(758,s,rx.mt43 && now-rx.lastMt43<30000?green:muted);
+    label(846,22,"詳細 ›",infoBlue,20);
 
     time_t t=time(nullptr);
     if (synced) strftime(s,sizeof s,"%H:%M:%S",localtime(&t));
@@ -692,6 +700,58 @@ void statusBar(uint32_t now) {
     centered(1058,22,98,browsing?"現在へ":"受信履歴",browsing?bg:green,20);
     lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
     centered(1168,22,96,"設定",ink,20);
+}
+
+void drawReceiverDetails(uint32_t now) {
+    const bool live=seen && now-lastByte<3500;
+    const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
+    const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
+    auto age=[](uint32_t time,uint32_t now) {
+        return (now-time)/1000;
+    };
+    lcd().fillRoundRect(186,112,908,496,20,bg);
+    lcd().drawRoundRect(186,112,908,496,20,rule);
+    lcd().fillRoundRect(206,132,868,64,12,buttonBg);
+    label(232,148,"受信状態の詳細",ink,32);
+    label(832,156,"タップで閉じる",muted,20);
+    auto row=[](int y,const char *title,const char *value,uint32_t color) {
+        label(240,y,title,muted,24);
+        label(520,y,value,color,24);
+    };
+    char value[96];
+    snprintf(value,sizeof value,"%s   時刻 %s",gpsFix?"測位中":"測位待ち",
+             synced?"同期済":"未同期");
+    row(222,"GPS",value,gpsFix?green:amber);
+    snprintf(value,sizeof value,"%s%s",live?"通信中":"信号待ち",
+             seen?"":"（起動後の受信なし）");
+    row(258,"UART",value,live?green:amber);
+    if (seen) snprintf(value,sizeof value,"%u秒前に受信",age(lastByte,now));
+    else snprintf(value,sizeof value,"受信なし");
+    row(294,"最終UARTデータ",value,live?ink:muted);
+    snprintf(value,sizeof value,"%u 件",rx.qsm);
+    row(330,"QZQSM 電文",value,qsm?green:muted);
+    if (qsm) snprintf(value,sizeof value,"最終 %u秒前",age(rx.lastQsm,now));
+    else snprintf(value,sizeof value,"受信待ち");
+    row(366,"QZQSM 状態",value,qsm?ink:amber);
+    snprintf(value,sizeof value,"%u 件   衛星 J%02u / MT%u",
+             rx.valid,rx.sv,rx.mt);
+    row(402,"L1S 有効フレーム",value,l1s?green:muted);
+    snprintf(value,sizeof value,"%u 件   最終 ",rx.mt43);
+    if (rx.mt43) {
+        const unsigned seconds=age(rx.lastMt43,now);
+        char suffix[32];
+        if (seconds<60) snprintf(suffix,sizeof suffix,"%u秒前",seconds);
+        else if (seconds<3600) snprintf(suffix,sizeof suffix,"%u分前",seconds/60);
+        else snprintf(suffix,sizeof suffix,"%u時間前",seconds/3600);
+        strlcat(value,suffix,sizeof value);
+    } else strlcat(value,"未受信",sizeof value);
+    row(438,"MT43 災危通報",value,rx.mt43?ink:muted);
+    snprintf(value,sizeof value,"%u 件   L1S CRC / 衛星異常",rx.badFrame);
+    row(474,"破棄フレーム",value,rx.badFrame?amber:muted);
+    snprintf(value,sizeof value,"%u 件   QZQSM チェックサム / 形式異常",rx.badNmea);
+    row(510,"不正なQZQSM",value,rx.badNmea?amber:muted);
+    snprintf(value,sizeof value,"%u 件   時刻 %s",rx.failed,synced?"同期済":"未同期");
+    row(546,"本文の復号失敗",value,rx.failed?amber:muted);
 }
 
 struct MapRange { const char *name; double lat,lon,height; };
@@ -1296,7 +1356,10 @@ void loop() {
     } else if (touch.wasReleased() && abs(dx)<=20 && abs(dy)<=20) {
         touch.x=touch.base_x;
         touch.y=touch.base_y;
-        if (settingsMode) {
+        if (receiverDetails) {
+            receiverDetails=false;
+            dirty=true;
+        } else if (settingsMode) {
             if (touch.y>=12 && touch.y<70 && touch.x>=554 && touch.x<724) {
                 if (!demo) demoReports.load();
                 refreshLive(false);
@@ -1341,6 +1404,9 @@ void loop() {
                     saveFilter();
                 }
             }
+            dirty=true;
+        } else if (touch.y<62 && touch.x>=278 && touch.x<902) {
+            receiverDetails=true;
             dirty=true;
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
             lastTurn=millis();
@@ -1407,6 +1473,7 @@ void loop() {
         else {
             statusBar(now);
             drawReport();
+            if (receiverDetails) drawReceiverDetails(now);
         }
         if (surface==&canvas) canvas.pushSprite(0,0);
         dirty=false;
