@@ -9,6 +9,7 @@
 #include "LiveReports.h"
 #include "DemoReports.h"
 #include "RegionalDisplay.h"
+#include "EewLayout.h"
 #include "JapanMapData.h"
 #include "SurroundingMapData.h"
 #include "MapFit.h"
@@ -48,6 +49,11 @@ struct TextLine {
     std::string stamp{};
     RegionalDisplay::Category category{};
     std::string right{};
+    bool instruction=false;
+    std::string third{};
+    bool eewColumns=false;
+    bool continuation=false;
+    bool region=false;
 };
 std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
@@ -360,13 +366,16 @@ void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
     label(x+(w-lcd().textWidth(text))/2,y,text,color,size);
 }
 
+bool isNankaiGroup(unsigned index);
+unsigned pageRows() { return isNankaiGroup(selected)?14:rows; }
+
 RegionalDisplay::Category currentCategory() {
-    const auto first=page*rows;
+    const auto first=page*pageRows();
     return first<lines.size()?lines[first].category:RegionalDisplay::Category{};
 }
 
 void finishPage() {
-    while (lines.size()%rows) lines.push_back({"",false});
+    while (lines.size()%pageRows()) lines.push_back({"",false});
 }
 
 constexpr int marineColumnWidth=228;
@@ -389,7 +398,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
     RegionalDisplay::Category prev{};
     const bool weather=hazard==10;
     bool twoColumns=false,canPair=false;
-    lcd().setFont(&fonts::lgfxJapanGothicP_20);
+    lcd().setFont(&fonts::lgfxJapanGothic_24);
     for (const auto &w:warnings) {
         if (w.category.hazard!=hazard) continue;
         const uint32_t color=subdued?muted:categoryColor(w.category);
@@ -397,7 +406,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
         if (w.status==1) text+="（訂正）";
         if (w.status==2) text+="（取消）";
         if (prev!=w.category)
-            twoColumns=!weather && !mixedTimes && regionCount(w.category)>rows-1;
+            twoColumns=!mixedTimes && regionCount(w.category)>pageRows()-1;
         const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
         // Fill the last row's second column before starting a new page.
         if (compact && canPair && prev==w.category) {
@@ -406,7 +415,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
             continue;
         }
         canPair=compact;
-        if (prev!=w.category || lines.size()%rows==0) {
+        auto addHeading=[&]() {
             finishPage();
             auto heading=RegionalDisplay::name(weather?Table::WeatherRelatedDisasterSubCategory:Table::MarineWarningCode,w.category.code);
             if (w.category.cancelled) heading+="（取消）";
@@ -414,16 +423,35 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
             if (prev==w.category) heading+="（続き）";
             lines.push_back({heading,true,color,w.header,w.category});
             prev=w.category;
-        }
+        };
+        if (prev!=w.category || lines.size()%pageRows()==0) addHeading();
         std::string stamp;
         if (mixedTimes) {
             const auto end=w.header.find("】 ");
             stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
             if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
         }
-        lines.push_back({text,false,color,stamp});
+        const int width=mixedTimes?332:482;
+        const std::vector<std::string> name={text};
+        const auto fragments=layoutRegionNames(name,[](const std::string &value) {
+            return lcd().textWidth(value.c_str());
+        },width,width,1);
+        for (unsigned i=0;i<fragments.size();++i) {
+            if (lines.size()%pageRows()==0) addHeading();
+            lines.push_back({fragments[i].cells[0],false,color,stamp});
+            lines.back().continuation=i!=0;
+            lines.back().region=true;
+        }
     }
     lcd().setFont(&fonts::lgfxJapanGothic_24);
+}
+
+bool isNankaiGroup(unsigned index) {
+    if (!view().count || index>=view().groupCount()) return false;
+    const unsigned members=view().groupSize(index);
+    for (unsigned i=0;i<members;++i)
+        if (view().groupMember(index,i).hazard!=4) return false;
+    return members>0;
 }
 
 void selectReport(unsigned index) {
@@ -435,7 +463,9 @@ void selectReport(unsigned index) {
     issue.clear();
     dirty=true;
     if (!view().count) return;
-    lcd().setFont(&fonts::lgfxJapanGothic_24);
+    const bool fullWidth=isNankaiGroup(index);
+    lcd().setFont(fullWidth?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
+    const int maxLineWidth=fullWidth?1202:488;
     const unsigned members=view().groupSize(index);
     for (unsigned i=0;i<members;++i) {
         const auto &r=view().groupMember(index,i);
@@ -463,6 +493,7 @@ void selectReport(unsigned index) {
         }
         bool title=true;
         bool advisory=false;
+        bool instruction=false,atLineStart=true;
         const auto headingColor=reportColor(report);
         std::string line;
         auto flush=[&]() {
@@ -473,18 +504,98 @@ void selectReport(unsigned index) {
                 else if (line.find("氾濫警戒情報")!=line.npos) color=advisoryGold;
                 else if (line.find("警報解除")!=line.npos) color=clearGreen;
             }
-            if (!line.empty()) lines.push_back({line,title,color});
+            if (!line.empty()) {
+                lines.push_back({line,title,color});
+                lines.back().instruction=instruction;
+            }
             line.clear();
         };
         while (!body.empty()) {
+            if (atLineStart) {
+                const auto group=std::find_if(report.regionGroups.begin(),report.regionGroups.end(),
+                    [&](const QzssDcr::RegionGroup &g) {
+                        return !g.regions.empty() && body.starts_with(g.original) &&
+                            (body.size()==g.original.size() || body[g.original.size()]=='\n');
+                    });
+                if (group!=report.regionGroups.end()) {
+                    const unsigned columns=report.hazard==3?3:2;
+                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    auto regionRows=layoutRegionNames(group->regions,[](const std::string &value) {
+                        return lcd().textWidth(value.c_str());
+                    },columns==3?150:marineColumnWidth,482,columns);
+                    std::string heading=group->heading;
+                    if (!heading.empty() && static_cast<unsigned char>(heading[0])>=0xf0) {
+                        heading.erase(0,4);
+                        if (!heading.empty() && heading[0]==' ') heading.erase(0,1);
+                    }
+                    uint32_t groupColor=headingColor;
+                    if (report.hazard==11 && !useTrainingColors(report)) {
+                        if (heading.find("氾濫危険情報")!=heading.npos || heading.find("氾濫発生情報")!=heading.npos)
+                            groupColor=warningRed;
+                        else if (heading.find("氾濫警戒情報")!=heading.npos) groupColor=advisoryGold;
+                        else if (heading.find("警報解除")!=heading.npos) groupColor=clearGreen;
+                    }
+                    auto addHeading=[&](bool continued) {
+                        if (heading.empty()) return;
+                        const std::vector<std::string> name={heading+(continued?"（続き）":"")};
+                        const auto headingRows=layoutRegionNames(name,[](const std::string &value) {
+                            return lcd().textWidth(value.c_str());
+                        },488,488,1);
+                        if (lines.size()%pageRows() && lines.size()%pageRows()+headingRows.size()+1>pageRows())
+                            finishPage();
+                        for (const auto &row:headingRows) lines.push_back({row.cells[0],true,groupColor});
+                    };
+                    addHeading(false);
+                    for (const auto &region:regionRows) {
+                        if (lines.size()%pageRows()==0) addHeading(true);
+                        lines.push_back({region.cells[0],false});
+                        lines.back().right=region.cells[1];
+                        lines.back().third=region.cells[2];
+                        lines.back().eewColumns=columns==3 && !region.fullWidth;
+                        lines.back().region=true;
+                        lines.back().continuation=region.continuation;
+                    }
+                    body.remove_prefix(group->original.size());
+                    if (!body.empty()) body.remove_prefix(1);
+                    title=false;
+                    advisory=false;
+                    atLineStart=true;
+                    continue;
+                }
+                const auto raw=body.substr(0,body.find('\n'));
+                if (report.hazard==1 &&
+                    std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end()) {
+                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    const auto regionRows=layoutEewRegions(raw,[](const std::string &value) {
+                        return lcd().textWidth(value.c_str());
+                    },150,482);
+                    for (const auto &region:regionRows) {
+                        lines.push_back({region.cells[0],false});
+                        lines.back().right=region.cells[1];
+                        lines.back().third=region.cells[2];
+                        lines.back().eewColumns=!region.fullWidth;
+                        lines.back().region=true;
+                        lines.back().continuation=region.continuation;
+                    }
+                    body.remove_prefix(raw.size());
+                    if (!body.empty()) body.remove_prefix(1);
+                    title=false;
+                    advisory=false;
+                    atLineStart=true;
+                    continue;
+                }
+                instruction=std::find(report.instructions.begin(),report.instructions.end(),raw)!=report.instructions.end();
+                lcd().setFont(fullWidth || instruction?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
+                atLineStart=false;
+            }
             size_t n=1;
             while (n<body.size() && (body[n]&0xc0)==0x80) ++n;
             auto glyph=body.substr(0,n);
             body.remove_prefix(n);
-            if (glyph=="\n") { flush(); title=false; advisory=false; continue; }
+            if (glyph=="\n") { flush(); title=false; advisory=false; atLineStart=true; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
-            if (lcd().textWidth(line.c_str())>488) {
+            if (lcd().textWidth(line.c_str())>maxLineWidth) {
                 line.resize(line.size()-n);
                 flush();
                 line.append(glyph);
@@ -492,6 +603,7 @@ void selectReport(unsigned index) {
         }
         flush();
     }
+    if (lines.empty()) lines.push_back({"",false});
     dirty=true;
 }
 
@@ -513,7 +625,7 @@ void refreshLive(bool focusNew) {
             if (visible.groupKey(i)==key) next=i;
     selectReport(next);
     if (!focusNew && visible.count && visible.groupKey(next)==key) {
-        if (oldPage*rows<lines.size()) page=oldPage;
+        if (oldPage*pageRows()<lines.size()) page=oldPage;
         lastTurn=oldTurn;
     }
 }
@@ -875,7 +987,7 @@ bool availableMove(Move move) {
         case Move::previousGroup: return browsing?selected>0:groups>1;
         case Move::nextGroup: return browsing?selected+1<groups:groups>1;
         case Move::previousPage: return page>0;
-        case Move::nextPage: return (page+1)*rows<lines.size();
+        case Move::nextPage: return (page+1)*pageRows()<lines.size();
     }
     return false;
 }
@@ -900,8 +1012,12 @@ void advanceReport() {
 }
 
 void drawReport() {
-    drawJapanMap();
-    lcd().fillRoundRect(730,66,534,638,16,panel);
+    const bool fullWidth=isNankaiGroup(selected);
+    const unsigned displayRows=pageRows();
+    const int px=fullWidth?16:730;
+    const int pw=fullWidth?1248:534;
+    if (!fullWidth) drawJapanMap();
+    lcd().fillRoundRect(px,66,pw,638,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
         const bool off=!browsing && !displayMask;
@@ -920,52 +1036,57 @@ void drawReport() {
         const auto category=currentCategory();
         const uint32_t accent=displayColor(category);
         char s[112];
-        lcd().fillRoundRect(746,80,5,28,2,accent);
-        label(760,84,category?lines[page*rows].stamp.c_str():issue.c_str(),accent,20);
+        lcd().fillRoundRect(px+16,80,5,28,2,accent);
+        label(px+30,84,category?lines[page*displayRows].stamp.c_str():issue.c_str(),accent,20);
         if (category) {
             snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",regionCount(category));
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
-        centered(1148,84,102,s,muted,20);
+        centered(px+pw-116,84,102,s,muted,20);
         if (category) {
-            const auto &heading=lines[page*rows].text;
-            lcd().fillRoundRect(746,118,502,54,10,accent);
+            const auto &heading=lines[page*displayRows].text;
+            lcd().fillRoundRect(px+16,118,pw-32,54,10,accent);
             lcd().setFont(&fonts::lgfxJapanGothic_32);
             int size=32;
-            if (lcd().textWidth(heading.c_str())>486) {
+            if (lcd().textWidth(heading.c_str())>pw-48) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
-                size=lcd().textWidth(heading.c_str())<=486?24:20;
+                size=lcd().textWidth(heading.c_str())<=pw-48?24:20;
             }
-            centered(746,145-size/2,502,heading.c_str(),bg,size);
-        } else lcd().drawFastHLine(746,118,502,rule);
-        for (unsigned i=category?1:0;i<rows && page*rows+i<lines.size();++i) {
-            const auto &line=lines[page*rows+i];
-            const int y=category?180+(i-1)*30:128+i*32;
-            if (!line.right.empty()) {
+            centered(px+16,145-size/2,pw-32,heading.c_str(),bg,size);
+        } else lcd().drawFastHLine(px+16,118,pw-32,rule);
+        for (unsigned i=category?1:0;i<displayRows && page*displayRows+i<lines.size();++i) {
+            const auto &line=lines[page*displayRows+i];
+            const int y=category?180+(i-1)*30:128+i*(fullWidth?36:32);
+            if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
-                    lcd().fillCircle(x+8,y+15,4,line.color);
-                    lcd().setFont(&fonts::lgfxJapanGothic_24);
-                    const int size=lcd().textWidth(name.c_str())<=marineColumnWidth?24:20;
-                    label(x+20,y+(30-size)/2,name.c_str(),ink,size);
+                    if (name.empty()) return;
+                    lcd().fillCircle(x+8,y+14,4,ink);
+                    label(x+20,y+4,name.c_str(),ink,24);
                 };
-                drawArea(746,line.text);
-                drawArea(1000,line.right);
+                drawArea(px+16,line.text);
+                drawArea(px+182,line.right);
+                drawArea(px+348,line.third);
                 continue;
             }
-            if (line.color && !line.title) lcd().fillCircle(754,y+14,4,line.color);
-            const int x=line.title?746:line.color?766:760;
+            if (!line.right.empty()) {
+                auto drawArea=[&](int x,const std::string &name) {
+                    lcd().fillCircle(x+8,y+15,4,ink);
+                    label(x+20,y+3,name.c_str(),ink,24);
+                };
+                drawArea(px+16,line.text);
+                drawArea(px+270,line.right);
+                continue;
+            }
             const uint32_t color=line.title?(line.color?line.color:accent):line.color && line.stamp.empty() && !category?line.color:ink;
+            if ((line.region || line.color) && !line.title && !line.continuation)
+                lcd().fillCircle(px+24,y+14,4,color);
+            const int x=line.title?px+16:line.color || line.region?px+36:px+30;
             if (!line.title && !line.stamp.empty()) {
-                lcd().setFont(&fonts::lgfxJapanGothic_24);
-                const int size=lcd().textWidth(line.text.c_str())>332?20:24;
-                if (size==20) lcd().setFont(&fonts::lgfxJapanGothicP_20);
-                const int width=lcd().textWidth(line.text.c_str());
-                if (width>332) lcd().setTextSize(332.0f/width,1.0f);
-                label(x,y+4+(24-size)/2,line.text.c_str(),color,size);
-                if (width>332) lcd().setTextSize(1.0f);
-                centered(1098,y+4,152,line.stamp.c_str(),muted,20);
-            } else label(x,y+4,line.text.c_str(),color,24);
+                label(x,y+4,line.text.c_str(),color,24);
+                centered(px+pw-166,y+4,152,line.stamp.c_str(),muted,20);
+            } else label(x,y+(line.instruction && !fullWidth?0:4),line.text.c_str(),color,
+                         fullWidth || line.instruction?32:24);
         }
-        lcd().drawFastHLine(746,656,502,rule);
+        lcd().drawFastHLine(px+16,656,pw-32,rule);
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (demo)
@@ -976,12 +1097,11 @@ void drawReport() {
                      selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
         else
             snprintf(s,sizeof s,"種別 %u/%u  J%02u  受信 %s",selected+1,groups,r.sv,stamp);
-        label(746,668,s,muted,20);
-        snprintf(s,sizeof s,"%u/%u ページ",page+1,unsigned((lines.size()+rows-1)/rows));
-        centered(1120,668,130,s,infoBlue,20);
+        label(px+16,668,s,muted,20);
+        snprintf(s,sizeof s,"%u/%u ページ",page+1,unsigned((lines.size()+displayRows-1)/displayRows));
+        centered(px+pw-144,668,130,s,infoBlue,20);
     }
 }
-
 
 
 void drawSettings() {
@@ -1127,7 +1247,7 @@ void loop() {
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             dirty=true;
-        } else if (touch.x>=730 && touch.x<1264 && touch.y>=66 && touch.y<704) {
+        } else if (touch.y>=62 && (isNankaiGroup(selected) || touch.x>=722)) {
             advanceReport();
         }
     }
@@ -1154,7 +1274,7 @@ void loop() {
                 unsigned oldPage=page;
                 selectReport(pos<rx.groupCount()?pos:0);
                 previous=rx.groupKey(selected);
-                if (pos<rx.groupCount() && oldPage*rows<lines.size()) page=oldPage;
+                if (pos<rx.groupCount() && oldPage*pageRows()<lines.size()) page=oldPage;
             }
         }
     }
@@ -1166,7 +1286,7 @@ void loop() {
     }
     const unsigned seconds=intervals[intervalIndex];
     if (!settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
-        if ((page+1)*rows<lines.size()) { ++page; dirty=true; }
+        if ((page+1)*pageRows()<lines.size()) { ++page; dirty=true; }
         else {
             const unsigned groups=view().groupCount();
             unsigned next=(selected+1)%groups;

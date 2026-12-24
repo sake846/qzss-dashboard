@@ -96,6 +96,102 @@ int main() {
         assert(validL1s(item.frame) && item.sv==1);
     }
     assert(demo.at(0).text.find("10:00")!=std::string::npos);
+    assert(demo.at(0).instructions.size()==1);
+    assert(demo.at(0).instructions[0]=="強い揺れに警戒。");
+    assert(demo.at(0).text.find(demo.at(0).instructions[0])!=std::string::npos);
+    assert(!demo.at(3).instructions.empty());
+    for (const auto &instruction:demo.at(3).instructions)
+        assert(demo.at(3).text.find(instruction)!=std::string::npos);
+    assert(demo.at(1).instructions.empty()==false);
+    assert(demo.at(0).targets.size()==1);
+    auto measure=[](const std::string &value) {
+        int width=0;
+        for (unsigned char c:value) if ((c&0xc0)!=0x80) width+=24;
+        return width;
+    };
+    const auto columns=layoutEewRegions("北海道道央・宮城・東京・福岡",measure,160,488);
+    assert(columns.size()==2 && columns[0].cells[0]=="北海道道央" &&
+           columns[0].cells[1]=="宮城" && columns[0].cells[2]=="東京" &&
+           columns[1].cells[0]=="福岡");
+    const auto singleRegion=layoutRegionNames(std::vector<std::string>{"北海道道央"},measure,150,482,3);
+    assert(singleRegion.size()==1 && singleRegion[0].cells[0]=="北海道道央" &&
+           !singleRegion[0].fullWidth && !singleRegion[0].continuation);
+    const std::vector<std::string> riverNames={"堤川・駒込川","日向川","長い名前の対象地域です"};
+    const auto riverRows=layoutRegionNames(riverNames,measure,228,488,2);
+    assert(riverRows.size()==2 && riverRows[0].cells[0]=="堤川・駒込川" &&
+           riverRows[0].cells[1]=="日向川" && riverRows[1].fullWidth);
+    const std::string longArea="長い海域名を確認するための文字列長い海域名を確認するための文字列長い海域名を確認するための文字列（訂正）";
+    for (int width:{332,482}) {
+        const auto parts=layoutRegionNames(std::vector<std::string>{longArea},measure,width,width,1);
+        assert(parts.size()>1);
+        std::string recovered;
+        for (const auto &part:parts) {
+            assert(measure(part.cells[0])<=width && part.cells[1].empty() && part.cells[2].empty());
+            recovered+=part.cells[0];
+        }
+        assert(recovered==longArea);
+    }
+    for (unsigned index:{2,3,5,7,8,9}) {
+        const auto &report=demo.at(index);
+        for (const auto &group:report.regionGroups) {
+            assert(report.text.find(group.original)!=std::string::npos);
+            for (const auto &name:group.regions)
+                assert(group.original.find(name)!=std::string::npos);
+        }
+    }
+    assert(demo.at(2).regionGroups.size()>1 && demo.at(2).regionGroups[0].regions.size()>1);
+    assert(demo.at(3).regionGroups[0].regions.size()==3);
+    assert(demo.at(5).regionGroups[0].regions.size()==4);
+    assert(demo.at(7).regionGroups[0].regions.size()==3);
+    auto setField=[](uint8_t *frame,unsigned bit,unsigned width,uint64_t value) {
+        for (unsigned i=0;i<width;++i) {
+            const auto mask=uint8_t(0x80u>>((bit+i)%8));
+            auto &byte=frame[(bit+i)/8];
+            if ((value>>(width-i-1))&1) byte|=mask; else byte&=~mask;
+        }
+    };
+    uint8_t waveFrame[32];
+    std::memcpy(waveFrame,demo.at(3).frame,sizeof waveFrame);
+    setField(waveFrame,84+26+6,6,16);
+    std::string waveText;
+    std::vector<QzssDcr::RegionGroup> waveGroups;
+    assert(QzssDcr::formatDcrMessage(waveFrame,waveText,demo.at(3).issued,nullptr,nullptr,nullptr,&waveGroups));
+    assert(waveGroups.size()==2 && waveGroups[0].regions.size()==2 && waveGroups[1].regions.size()==1);
+    assert(waveGroups[0].heading!=waveGroups[1].heading);
+    uint8_t floodFrame[32];
+    std::memcpy(floodFrame,demo.at(17).frame,sizeof floodFrame);
+    setField(floodFrame,97,4,2);
+    setField(floodFrame,101,40,20036000100ULL);
+    std::string floodText;
+    std::vector<QzssDcr::RegionGroup> floodGroups;
+    assert(QzssDcr::formatDcrMessage(floodFrame,floodText,demo.at(17).issued,nullptr,nullptr,nullptr,&floodGroups));
+    assert(floodGroups.size()==1 && floodGroups[0].regions.size()==2);
+    assert(floodGroups[0].regions[1].find("堤川・駒込川")!=std::string::npos);
+    const auto longRegion=layoutEewRegions("東京・その他の府県予報区および地方予報区_緊急地震速報(警報)・福岡",measure,160,488);
+    assert(longRegion.size()>2 && longRegion[0].cells[0]=="東京" &&
+           longRegion[1].fullWidth && longRegion.back().cells[0]=="福岡");
+    assert(!longRegion[1].continuation);
+    std::string longText;
+    for (unsigned i=1;i+1<longRegion.size();++i) {
+        assert(longRegion[i].fullWidth && measure(longRegion[i].cells[0])<=488);
+        assert(longRegion[i].continuation==(i>1));
+        longText+=longRegion[i].cells[0];
+    }
+    assert(longText=="その他の府県予報区および地方予報区_緊急地震速報(警報)");
+    uint8_t eewFrame[32];
+    std::memcpy(eewFrame,demo.at(0).frame,sizeof eewFrame);
+    for (unsigned i=0;i<80;++i) {
+        auto &byte=eewFrame[(130+i)/8];
+        const auto mask=uint8_t(0x80u>>((130+i)%8));
+        if (i<47) byte|=mask; else byte&=~mask;
+    }
+    std::string eewText;
+    std::vector<std::string> eewTargets;
+    assert(QzssDcr::formatDcrMessage(eewFrame,eewText,demo.at(0).issued,nullptr,nullptr,&eewTargets));
+    assert(eewTargets.size()==1 && eewTargets[0]!="全国");
+    assert(eewTargets[0].find("北海道道央")!=std::string::npos &&
+           eewTargets[0].find("長崎")!=std::string::npos &&
+           eewTargets[0].find("沖縄")==std::string::npos);
     assert(demo.at(1).map.hasCoordinate && demo.at(1).map.latitude==32.7);
     assert(demo.at(3).map.regionCount==3 && demo.at(4).map.regionCount==4);
     assert(demo.at(5).text.find("解除")!=std::string::npos);
