@@ -339,15 +339,9 @@ template <typename Select>
 bool appendDcrRegions(DcrChat &chat, const char *prefix, DcrCode table, unsigned count, Select select, bool target = false,
                       std::string_view separator = "・")
 {
-    if (target && table == DcrCode::EewForecastRegion) {
-        unsigned selected = 0;
-        for (unsigned i = 0; i < count; ++i)
-            selected += select(i) != 0;
-        if (selected == 47)
-            return chat.appendTarget("全国");
-    }
     std::string line(prefix);
     std::vector<uint64_t> seen;
+    std::vector<std::string> regionNames;
     for (unsigned i = 0; i < count; ++i) {
         const uint64_t code = select(i);
         if (!code)
@@ -357,13 +351,15 @@ bool appendDcrRegions(DcrChat &chat, const char *prefix, DcrCode table, unsigned
         seen.push_back(code);
         if (line.size() > std::strlen(prefix))
             line.append(separator);
-        if (const char *name = dcrName(table, code, nullptr))
-            line.append(name);
-        else
-            line.append("コード ").append(std::to_string(code));
+        const char *name=dcrName(table, code, nullptr);
+        const std::string regionName=name?name:"コード "+std::to_string(code);
+        line.append(regionName);
+        regionNames.push_back(regionName);
     }
     if (line.size() == std::strlen(prefix))
         return true;
+    if (table==DcrCode::LocalGovernment && target)
+        chat.noteRegionGroup(line,"",regionNames);
     return target ? chat.appendTarget(line) : chat.appendBlock(line);
 }
 
@@ -696,6 +692,8 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
                 firstRegion = false;
             }
             if (!firstRegion) {
+                const auto separator=group.find(' ');
+                chat.noteRegionGroup(group,group.substr(0,separator),groupedRegions);
                 if (!regions.empty())
                     regions.push_back('\n');
                 regions.append(group);
@@ -797,6 +795,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
             }
             for (const auto &region : regions)
                 text.append("\n").append(region);
+            chat.noteRegionGroup(text,"☀ 警報解除",regions);
             return chat.appendTarget(text);
         }
         struct ForecastGroup {
@@ -818,6 +817,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
             std::string text = group.key;
             for (const auto &region : group.regions)
                 text.append("\n").append(region);
+            chat.noteRegionGroup(text,group.key,group.regions);
             if (!chat.appendBlock(text, false, false, true))
                 return false;
         }
@@ -856,6 +856,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
         std::string text = group.key;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
+        chat.noteRegionGroup(text,group.key,group.regions);
         if (!chat.appendBlock(text, false, false, true))
             return false;
     }
@@ -971,6 +972,7 @@ bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool c
         std::string text = group.heading;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
+        chat.noteRegionGroup(text,group.heading,group.regions);
         if (!chat.appendBlock(text, false, false, true))
             return false;
     }
@@ -1116,6 +1118,8 @@ bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrReg
         std::string text = heading;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
+        if (layout.warningTable==DcrCode::FloodWarningLevel)
+            chat.noteRegionGroup(text,heading,group.regions);
         if (!chat.appendBlock(text, false, false, true))
             return false;
     }
@@ -1240,7 +1244,9 @@ time_t issueTime(const uint8_t *frame,time_t reference)
     return issued;
 }
 
-bool formatDcrMessage(const uint8_t *frame, std::string &output, time_t issued, NankaiPages *assembly)
+bool formatDcrMessage(const uint8_t *frame, std::string &output, time_t issued, NankaiPages *assembly,
+                      std::vector<std::string> *instructions, std::vector<std::string> *targets,
+                      std::vector<RegionGroup> *regionGroups)
 {
     const uint32_t hazard = getBits(frame, 17, 4);
     const uint32_t info = getBits(frame, 41, 2);
@@ -1325,7 +1331,7 @@ bool formatDcrMessage(const uint8_t *frame, std::string &output, time_t issued, 
     header.append(issuedText);
     header.append(" 発表\n");
     header.append(title);
-    DcrChat chat(output, header);
+    DcrChat chat(output, header, instructions, targets, regionGroups);
     bool ok = true;
     switch (hazard) {
     case 1:

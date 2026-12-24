@@ -28,7 +28,13 @@ struct DcrChatBlock {
 class DcrChat
 {
   public:
-    DcrChat(std::string &output, std::string_view header) : output(output), header(header) {}
+    DcrChat(std::string &output, std::string_view header, std::vector<std::string> *instructions=nullptr,
+            std::vector<std::string> *targets=nullptr, std::vector<RegionGroup> *regionGroups=nullptr)
+        : output(output), header(header), instructions(instructions), targets(targets), regionGroups(regionGroups) {}
+
+    void noteRegionGroup(const std::string &original,const std::string &heading,const std::vector<std::string> &regions) {
+        pendingGroups.push_back({original,heading,regions});
+    }
 
     template <typename... Args> bool append(const char *format, Args... args)
     {
@@ -82,11 +88,16 @@ class DcrChat
 
     bool finish()
     {
+        if (instructions) instructions->clear();
+        if (targets) targets->clear();
+        if (regionGroups) *regionGroups=pendingGroups;
         std::string complete(header);
         bool previousTarget = false;
         bool previousInstruction = false;
         std::string body;
         for (const auto &block : blocks) {
+            if (instructions && block.instruction) instructions->push_back(block.text);
+            if (targets && block.target) targets->push_back(block.text);
             if (!body.empty()) {
                 const bool paragraph = block.target || previousTarget || block.gapBefore ||
                                        (previousInstruction && !block.instruction);
@@ -108,6 +119,10 @@ class DcrChat
   private:
     std::string &output;
     std::string_view header;
+    std::vector<std::string> *instructions;
+    std::vector<std::string> *targets;
+    std::vector<RegionGroup> *regionGroups;
+    std::vector<RegionGroup> pendingGroups;
     std::vector<DcrChatBlock> blocks;
 };
 

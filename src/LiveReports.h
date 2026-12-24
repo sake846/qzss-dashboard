@@ -105,7 +105,7 @@ class LiveReports : public ReportList {
         if (!kept) return false;
         if (changed) {
             r.map=MapOverlayBuilder::decode(r.frame,r.hazard);
-            if (!QzssDcr::formatDcrMessage(r.frame,r.text)) return false;
+            if (!QzssDcr::formatDcrMessage(r.frame,r.text,r.issued,nullptr,&r.instructions,&r.targets,&r.regionGroups)) return false;
         }
         return true;
     }

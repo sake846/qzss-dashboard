@@ -290,6 +290,9 @@ struct Report {
     uint8_t frame[32]{};
     uint32_t started=0;
     time_t issued=0;
+    std::vector<std::string> instructions{};
+    std::vector<std::string> targets{};
+    std::vector<QzssDcr::RegionGroup> regionGroups{};
 };
 
 class ReportList {
@@ -445,9 +448,12 @@ public:
             }
         }
         std::string body;
+        std::vector<std::string> instructions;
+        std::vector<std::string> targets;
+        std::vector<QzssDcr::RegionGroup> regionGroups;
         const auto issued=issueTime(frame,reference);
         auto *assembly=hazard==4?&pending[getBits(frame,14,3)==7]:nullptr;
-        if (!formatDcrMessage(frame, body, issued, assembly) || body.empty()) {
+        if (!formatDcrMessage(frame, body, issued, assembly, &instructions, &targets, &regionGroups) || body.empty()) {
             if (assembly && assembly->waiting) return false;
             ++failed;
             return false;
@@ -460,6 +466,9 @@ public:
         std::memcpy(report.frame,frame,sizeof report.frame);
         report.started=now;
         report.issued=issued;
+        report.instructions=std::move(instructions);
+        report.targets=std::move(targets);
+        report.regionGroups=std::move(regionGroups);
         return true;
     }
 };
