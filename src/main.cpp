@@ -14,6 +14,7 @@
 #include "SurroundingMapData.h"
 #include "MapFit.h"
 #include "MapShade.h"
+#include "JmaPrefectureBoundaries.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -56,6 +57,7 @@ struct TextLine {
     bool eewColumns=false;
     bool continuation=false;
     bool region=false;
+    bool paragraphStart=false;
 };
 std::vector<RegionalDisplay::Warning> warnings;
 std::vector<TextLine> lines;
@@ -447,7 +449,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
         if (w.status==1) text+="（訂正）";
         if (w.status==2) text+="（取消）";
         if (prev!=w.category)
-            twoColumns=!mixedTimes && regionCount(w.category)>pageRows()-1;
+            twoColumns=!mixedTimes;
         const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
         // Fill the last row's second column before starting a new page.
         if (compact && canPair && prev==w.category) {
@@ -472,7 +474,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
             stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
             if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
         }
-        const int width=mixedTimes?332:482;
+        const int width=mixedTimes?284:482;
         const std::vector<std::string> name={text};
         const auto fragments=layoutRegionNames(name,[](const std::string &value) {
             return lcd().textWidth(value.c_str());
@@ -544,6 +546,8 @@ void selectReport(unsigned index) {
         }
         bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-1).size()>2);
         bool instruction=false,atLineStart=true;
+        bool wrappedLine=false;
+        bool paragraphStart=false;
         const auto headingColor=reportColor(report);
         std::string line;
         auto flush=[&]() {
@@ -556,6 +560,9 @@ void selectReport(unsigned index) {
             if (!line.empty()) {
                 lines.push_back({line,title,color});
                 lines.back().instruction=instruction;
+                lines.back().continuation=wrappedLine;
+                lines.back().paragraphStart=paragraphStart;
+                paragraphStart=false;
             }
             line.clear();
         };
@@ -592,7 +599,12 @@ void selectReport(unsigned index) {
                         },488,488,1);
                         if (lines.size()%pageRows() && lines.size()%pageRows()+headingRows.size()+1>pageRows())
                             finishPage();
-                        for (const auto &row:headingRows) lines.push_back({row.cells[0],true,groupColor});
+                        for (const auto &row:headingRows) {
+                            lines.push_back({row.cells[0],true,groupColor});
+                            lines.back().continuation=row.continuation;
+                            lines.back().paragraphStart=paragraphStart;
+                            paragraphStart=false;
+                        }
                     };
                     addHeading(false);
                     for (const auto &region:regionRows) {
@@ -603,6 +615,8 @@ void selectReport(unsigned index) {
                         lines.back().eewColumns=columns==3 && !region.fullWidth;
                         lines.back().region=true;
                         lines.back().continuation=region.continuation;
+                        lines.back().paragraphStart=paragraphStart;
+                        paragraphStart=false;
                     }
                     body.remove_prefix(group->original.size());
                     if (!body.empty()) body.remove_prefix(1);
@@ -611,6 +625,7 @@ void selectReport(unsigned index) {
                     continue;
                 }
                 const auto raw=body.substr(0,body.find('\n'));
+                if (raw.empty()) paragraphStart=true;
                 if (report.hazard==1 &&
                     std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end()) {
                     lcd().setFont(&fonts::lgfxJapanGothic_24);
@@ -624,6 +639,8 @@ void selectReport(unsigned index) {
                         lines.back().eewColumns=!region.fullWidth;
                         lines.back().region=true;
                         lines.back().continuation=region.continuation;
+                        lines.back().paragraphStart=paragraphStart;
+                        paragraphStart=false;
                     }
                     body.remove_prefix(raw.size());
                     if (!body.empty()) body.remove_prefix(1);
@@ -639,12 +656,13 @@ void selectReport(unsigned index) {
             while (n<body.size() && (body[n]&0xc0)==0x80) ++n;
             auto glyph=body.substr(0,n);
             body.remove_prefix(n);
-            if (glyph=="\n") { flush(); title=false; atLineStart=true; continue; }
+            if (glyph=="\n") { flush(); title=false; atLineStart=true; wrappedLine=false; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
             if (lcd().textWidth(line.c_str())>maxLineWidth) {
                 line.resize(line.size()-n);
                 flush();
+                wrappedLine=true;
                 line.append(glyph);
             }
         }
@@ -720,7 +738,23 @@ void statusBar(uint32_t now) {
 
     time_t t=time(nullptr);
     if (synced) strftime(s,sizeof s,"%H:%M:%S",localtime(&t));
-    centered(912,20,136,synced?s:"時刻待機",ink,24);
+    centered(900,22,106,synced?s:"時刻待機",ink,20);
+    const auto batteryPresence=M5.Power.getBatteryPresence();
+    if (batteryPresence==decltype(batteryPresence)::present) {
+        const int batteryLevel=M5.Power.getBatteryLevel();
+        const bool charging=M5.Power.isCharging();
+        constexpr int batteryX=1015,batteryY=22;
+        const uint32_t batteryColor=charging?green:(batteryLevel<=20?amber:muted);
+        lcd().drawRoundRect(batteryX,batteryY,21,16,3,batteryColor);
+        lcd().fillRoundRect(batteryX+21,batteryY+5,3,6,2,batteryColor);
+        const int fillWidth=std::clamp(batteryLevel,0,100)*15/100;
+        if (fillWidth) lcd().fillRoundRect(batteryX+3,batteryY+3,fillWidth,10,2,batteryColor);
+        if (charging) {
+            lcd().drawLine(batteryX+12,batteryY+3,batteryX+8,batteryY+9,amber);
+            lcd().drawLine(batteryX+8,batteryY+9,batteryX+12,batteryY+9,amber);
+            lcd().drawLine(batteryX+12,batteryY+9,batteryX+9,batteryY+13,amber);
+        }
+    }
 
     lcd().fillRoundRect(1058,8,98,48,10,browsing?amber:buttonBg);
     centered(1058,22,98,browsing?"現在へ":"受信履歴",browsing?bg:green,20);
@@ -784,6 +818,7 @@ struct MapRange { const char *name; double lat,lon,height; };
 constexpr MapRange japanOverview={"自動",35.2,134.5,27.5};
 MapRange viewport=japanOverview;
 constexpr double mapAspect=1.12;
+constexpr int mapShiftX=548;
 
 // Keep Pacific targets near Japan across the date line.
 double mapLongitude(double lon) {
@@ -844,14 +879,14 @@ void fitReportTargets(const MapOverlay *regionalMap) {
 
 void mapPoint(double latitude, double longitude, int &x, int &y) {
     const double scale=622.0/viewport.height;
-    x=366+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
+    x=366+mapShiftX+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
     y=385-int(std::lround((latitude-viewport.lat)*scale));
 }
 
 bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
-    return x>=24 && x<708 && y>=74 && y<696;
+    return x>=24+mapShiftX && x<708+mapShiftX && y>=74 && y<696;
 }
 
 struct LandPoint { int x,y; };
@@ -878,7 +913,9 @@ void fillLandRings(const Ring &rings,const Point &points,int offsetX,int offsetY
             minX=std::min(minX,x); maxX=std::max(maxX,x);
             minY=std::min(minY,y); maxY=std::max(maxY,y);
         }
-        if (crossesSeam || maxX<24 || minX>=708 || maxY<74 || minY>=696) continue;
+        const int left=24+mapShiftX;
+        const int right=708+mapShiftX;
+        if (crossesSeam || maxX<left || minX>=right || maxY<74 || minY>=696) continue;
         for (int y=std::max(minY,74);y<=std::min(maxY,695);++y) {
             crossings.clear();
             for (size_t i=0,j=projected.size()-1;i<projected.size();j=i++) {
@@ -890,7 +927,8 @@ void fillLandRings(const Ring &rings,const Point &points,int offsetX,int offsetY
             }
             std::sort(crossings.begin(),crossings.end());
             for (size_t i=1;i<crossings.size();i+=2) {
-                const int left=std::max(24,crossings[i-1]),right=std::min(707,crossings[i]);
+                const int left=std::max(24+mapShiftX,crossings[i-1]);
+                const int right=std::min(707+mapShiftX,crossings[i]);
                 if (right>=left) lcd().drawFastHLine(left-offsetX,y-offsetY,right-left+1,mapLand);
             }
         }
@@ -899,7 +937,7 @@ void fillLandRings(const Ring &rings,const Point &points,int offsetX,int offsetY
 
 void drawLandBackground() {
     auto render=[](int xOffset,int yOffset) {
-        lcd().fillRoundRect(16-xOffset,66-yOffset,700,638,16,mapSea);
+        lcd().fillRoundRect(16+mapShiftX-xOffset,66-yOffset,700,638,16,mapSea);
         fillLandRings(SurroundingMapData::rings,SurroundingMapData::points,xOffset,yOffset);
         fillLandRings(JapanMapData::rings,JapanMapData::points,xOffset,yOffset);
     };
@@ -914,12 +952,12 @@ void drawLandBackground() {
     if (changed) {
         surface=&mapBackground;
         lcd().fillScreen(bg);
-        render(16,66);
+        render(16+mapShiftX,66);
         surface=destination;
         cached=viewport;
         mapBackgroundReady=true;
     }
-    mapBackground.pushSprite(destination,16,66);
+    mapBackground.pushSprite(destination,16+mapShiftX,66);
 }
 
 void drawMunicipalBoundaries() {
@@ -945,6 +983,26 @@ void drawMunicipalBoundaries() {
             prevX=x;
             prevY=y;
         });
+    }
+}
+
+void drawPrefectureBoundaries() {
+    for (const auto &path:JmaPrefectureBoundaries::paths) {
+        int previousX=0,previousY=0;
+        for (unsigned i=0;i<path.count;++i) {
+            const auto &point=JmaPrefectureBoundaries::points[path.start+i];
+            int x,y;
+            mapPoint(35.0+point.y*0.001,136.0+point.x*0.001,x,y);
+            if (i) {
+                lcd().drawLine(previousX,previousY,x,y,mapPrefecture);
+                if (std::abs(x-previousX)>=std::abs(y-previousY))
+                    lcd().drawLine(previousX,previousY+1,x,y+1,mapPrefecture);
+                else
+                    lcd().drawLine(previousX+1,previousY,x+1,y,mapPrefecture);
+            }
+            previousX=x;
+            previousY=y;
+        }
     }
 }
 
@@ -1011,7 +1069,7 @@ void drawJapanMap() {
     if (view().count) fitReportTargets(category?&combined:nullptr);
     drawLandBackground();
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
-    lcd().setClipRect(24,74,684,622);
+    lcd().setClipRect(24+mapShiftX,74,684,622);
     auto detailColor=[&](const JmaAreas::Area *area) {
         if (category || subdued) return areaColor;
         uint32_t stroke=0;
@@ -1032,7 +1090,7 @@ void drawJapanMap() {
             uint32_t tint=0;
             for (int shift:{0,8,16})
                 tint|=((4*((base>>shift)&255)+((stroke>>shift)&255))/5)<<shift;
-            shade.paint([&](int x,int y,int width){ lcd().drawFastHLine(x,y,width,tint); });
+            shade.paint([&](int x,int y,int width){ lcd().drawFastHLine(x+mapShiftX,y,width,tint); });
         };
         for (const auto &ring:JapanMapData::rings) {
             if (!(combined.prefectures & (uint64_t{1}<<(ring.prefecture-1))) || ring.count<3) continue;
@@ -1060,7 +1118,8 @@ void drawJapanMap() {
         }
     }
     drawMunicipalBoundaries();
-    for (const auto &ring : JapanMapData::rings) {
+    if (viewport.height<=4.0) drawPrefectureBoundaries();
+    else for (const auto &ring : JapanMapData::rings) {
         if (ring.count<2) continue;
         for (unsigned i=1; i<ring.count; ++i) {
             const auto &a=JapanMapData::points[ring.start+i-1];
@@ -1097,16 +1156,16 @@ void drawJapanMap() {
     }
 
     lcd().clearClipRect();
-    lcd().fillTriangle(44,86,36,111,44,106,ink);
-    lcd().fillTriangle(44,86,52,111,44,106,muted);
-    label(37,116,"N",muted,20);
+    lcd().fillTriangle(44+mapShiftX,86,36+mapShiftX,111,44+mapShiftX,106,ink);
+    lcd().fillTriangle(44+mapShiftX,86,52+mapShiftX,111,44+mapShiftX,106,muted);
+    label(37+mapShiftX,116,"N",muted,20);
     if (hasCoordinate) {
         char coordinates[90];
         if (coordinateCount>1)
             snprintf(coordinates,sizeof coordinates,"座標 %+.4f, %+.4f ほか%u件",overlay->latitude,overlay->longitude,coordinateCount-1);
         else
             snprintf(coordinates,sizeof coordinates,"%s %+.4f, %+.4f",overlay->coordinateHazard==12?"台風中心":"震源",overlay->latitude,overlay->longitude);
-        label(32,672,coordinates,pointColor,20);
+        label(32+mapShiftX,672,coordinates,pointColor,20);
     }
 }
 
@@ -1156,23 +1215,24 @@ void advanceReport() {
 void drawReport() {
     const bool fullWidth=isNankaiGroup(selected);
     const unsigned displayRows=pageRows();
-    const int px=fullWidth?16:730;
+    const int px=16;
     const int pw=fullWidth?1248:534;
     if (!fullWidth) drawJapanMap();
     lcd().fillRoundRect(px,66,pw,638,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
         const bool off=!browsing && !displayMask;
-        for (int radius=24;radius<=72;radius+=24) lcd().drawCircle(997,276,radius,0x285365);
-        lcd().drawLine(997,276,1047,226,green);
-        lcd().fillCircle(1027,246,6,green);
-        lcd().fillCircle(997,276,6,green);
-        centered(730,382,534,demo?"試験電文の検証に失敗しました":browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
+        const int cx=px+pw/2,cy=276;
+        for (int radius=24;radius<=72;radius+=24) lcd().drawCircle(cx,cy,radius,0x285365);
+        lcd().drawLine(cx,cy,cx+50,cy-50,green);
+        lcd().fillCircle(cx+30,cy-30,6,green);
+        lcd().fillCircle(cx,cy,6,green);
+        centered(px,382,pw,demo?"試験電文の検証に失敗しました":browsing?"受信履歴はありません":off?"全種別が非表示です":"表示する通報はありません",ink,24);
         const char *hint=demo?"右上の「デモ終了」で戻ります":browsing?"右上の「現在へ」で戻ります":off?"設定で通報種別を選択してください":
             !seen?"GPSユニットの接続を確認してください":
             !rx.valid?"空の開けた場所で信号を待ってください":
             rx.mt43?"選択した種別の通報を待っています":"L1S 受信済み / MT43 待機中";
-        centered(730,428,534,hint,muted,20);
+        centered(px,428,pw,hint,muted,20);
     } else {
         const auto &r=view().groupMember(selected,0);
         const auto category=currentCategory();
@@ -1221,7 +1281,7 @@ void drawReport() {
             }
         }
         lcd().fillRoundRect(px+16,142,5,25,2,accent);
-        label(px+30,145,category?lines[first].stamp.c_str():section?section->stamp.c_str():issue.c_str(),muted,20);
+        label(px+30,142,category?lines[first].stamp.c_str():section?section->stamp.c_str():issue.c_str(),muted,24);
         if (category) {
             snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",regionCount(category));
         } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
@@ -1230,22 +1290,30 @@ void drawReport() {
         const size_t start=first+(category?1:0);
         size_t end=std::min(lines.size(),first+displayRows);
         while (end>start && lines[end-1].text.empty()) --end;
-        // Leave space above headings and instructions, keeping wrapped text together.
-        int weight=0;
-        auto gapWeight=[&](size_t i) {
-            if (i==start) return 0;
-            if (lines[i].continuation) return 0;
-            if (lines[i].title || (lines[i].instruction && !lines[i-1].instruction)) return 2;
-            return 1;
+        auto rowHeight=[&](const TextLine &line) {
+            if (fullWidth) return 36;
+            return line.instruction?33:30;
         };
-        for (size_t i=start;i<end;++i) weight+=gapWeight(i);
-        const int pitch=fullWidth?36:32;
-        const int spare=std::min(16*weight,464-int(end-start)*pitch);
-        int offset=0;
+        auto sectionGap=[&](size_t i) {
+            if (i==start || lines[i].continuation) return 0;
+            const auto &line=lines[i],&previous=lines[i-1];
+            if (line.paragraphStart || line.title || line.instruction!=previous.instruction) return 14;
+            if (!previous.title && line.region!=previous.region) return 10;
+            return 0;
+        };
+        int textHeight=0,requestedGap=0;
+        for (size_t i=start;i<end;++i) {
+            textHeight+=rowHeight(lines[i]);
+            requestedGap+=sectionGap(i);
+        }
+        // Reduce section gaps on crowded pages while preserving the line heights.
+        const int gapBudget=std::clamp(470-textHeight,0,requestedGap);
+        int rowY=182,gap=0;
         for (size_t i=start;i<end;++i) {
             const auto &line=lines[i];
-            offset+=gapWeight(i);
-            const int y=182+int(i-start)*pitch+(weight?spare*offset/weight:0);
+            gap+=sectionGap(i);
+            const int y=rowY+(requestedGap?gapBudget*gap/requestedGap:0);
+            rowY+=rowHeight(line);
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
                     if (name.empty()) return;
@@ -1272,7 +1340,7 @@ void drawReport() {
             const int x=line.title?px+16:line.color || line.region?px+36:px+30;
             if (!line.title && !line.stamp.empty()) {
                 label(x,y+4,line.text.c_str(),color,24);
-                centered(px+pw-166,y+4,152,line.stamp.c_str(),muted,20);
+                centered(px+pw-214,y+4,198,line.stamp.c_str(),muted,24);
             } else label(x,y+(line.instruction && !fullWidth?0:4),line.text.c_str(),color,
                          fullWidth || line.instruction?32:24);
         }
@@ -1472,7 +1540,7 @@ void loop() {
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             dirty=true;
-        } else if (touch.y>=62 && (isNankaiGroup(selected) || touch.x>=722)) {
+        } else if (touch.y>=62 && (isNankaiGroup(selected) || touch.x<564)) {
             advanceReport();
         }
     }
