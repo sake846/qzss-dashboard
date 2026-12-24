@@ -14,7 +14,6 @@
 #include "SurroundingMapData.h"
 #include "MapFit.h"
 #include "MapShade.h"
-#include "CameraLight.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -176,44 +175,12 @@ enum class UpdateSound : uint8_t { Off, Local, Visible };
 UpdateSound updateSound=UpdateSound::Visible;
 constexpr const char *updateLabels[]={"更新音  オフ","更新音  現在地のみ","更新音  表示対象すべて"};
 unsigned manualBrightness=80,activeBrightness=0;
-enum class Dimming : uint8_t { Manual, Clock, Camera };
+enum class Dimming : uint8_t { Manual, Clock };
 Dimming dimming=Dimming::Manual;
-CameraLight cameraLight;
-int lightReading=-1;
-bool cameraFailed=false;
-unsigned cameraPercent=0;
-uint32_t lastDimStep=0;
-
-void updateCameraLight(uint32_t now) {
-    const int sample=cameraLight.poll(now);
-    if (!sample) return;
-    cameraFailed=sample<0;
-    if (cameraFailed) {
-        lightReading=-1;
-        cameraPercent=0;
-        Serial.println("Camera metering failed, retry in 10s");
-    } else {
-        const int raw=sample-1;
-        lightReading=lightReading<0?raw:(lightReading+2*raw+1)/3;
-        // RAW8 thresholds are provisional and depend on the lens and placement.
-        constexpr unsigned levels[]={10,25,50,75,100};
-        constexpr int boundaries[]={10,28,72,150};
-        unsigned band=0;
-        while (band<std::size(boundaries) && lightReading>=boundaries[band]) ++band;
-        if (!cameraPercent || (levels[band]>cameraPercent && lightReading>=boundaries[band-1]+3)
-            || (levels[band]<cameraPercent && lightReading<boundaries[band]-3))
-            cameraPercent=levels[band];
-    }
-    if (settingsMode) dirty=true;
-}
 
 void applyBrightness() {
     unsigned percent=manualBrightness;
-    if (dimming==Dimming::Camera && cameraPercent) {
-        percent=cameraPercent;
-        if (activeBrightness+5<percent) percent=activeBrightness+5;
-        if (percent+5<activeBrightness) percent=activeBrightness-5;
-    } else if (dimming!=Dimming::Manual && synced) {
+    if (dimming==Dimming::Clock && synced) {
         const time_t now=time(nullptr);
         tm local{};
         localtime_r(&now,&local);
@@ -227,10 +194,6 @@ void applyBrightness() {
 }
 
 void setDimming(Dimming mode) {
-    cameraLight.cancel();
-    cameraFailed=false;
-    lightReading=-1;
-    cameraPercent=0;
     dimming=mode;
     preferences.putUChar("dimming",static_cast<uint8_t>(mode));
     applyBrightness();
@@ -1349,13 +1312,7 @@ void drawSettings() {
     label(42,26,"設定",ink,32);
     label(42,588,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
     label(386,588,gpsFix?"警報音は現在地の対象通報のみ":"GPS測位待ち・警報音は停止中",gpsFix?muted:amber,20);
-    if (dimming==Dimming::Camera) {
-        char status[80];
-        if (cameraFailed) snprintf(status,sizeof status,"カメラ取得失敗・%s",synced?"時刻調光中":"手動値を使用");
-        else if (lightReading<0) snprintf(status,sizeof status,"カメラ測定中");
-        else snprintf(status,sizeof status,"明るさ指標 %d / 255   目標 %u%%",lightReading,cameraPercent);
-        label(820,588,status,cameraFailed?amber:infoBlue,20);
-    } else if (dimming==Dimming::Clock)
+    if (dimming==Dimming::Clock)
         label(820,588,!synced?"時刻同期まで手動の明るさを使用":
               activeBrightness==80?"昼  7時～18時":activeBrightness==40?"夕方  18時～22時":"夜  22時～翌7時",infoBlue,20);
     char summary[48];
@@ -1383,7 +1340,7 @@ void drawSettings() {
     centered(288,648,210,brightness,ink);
     const bool manual=dimming==Dimming::Manual;
     lcd().fillRoundRect(514,626,234,70,14,manual?buttonBg:green);
-    centered(514,648,234,manual?"手動調光":dimming==Dimming::Clock?"時刻調光":"カメラ調光",manual?ink:bg);
+    centered(514,648,234,manual?"手動調光":"時刻調光",manual?ink:bg);
     button(1028,"完了",true,true);
 }
 
@@ -1421,7 +1378,8 @@ void setup() {
     manualBrightness=preferences.getUChar("brightness",80);
     if (!manualBrightness || manualBrightness>100 || manualBrightness%20) manualBrightness=80;
     const auto mode=preferences.getUChar("dimming",preferences.getBool("autoBright",false)?1:0);
-    if (mode<=2) dimming=static_cast<Dimming>(mode);
+    // Mode 2 was camera dimming. Keep automatic dimming via the clock.
+    if (mode==1 || mode==2) dimming=Dimming::Clock;
     applyBrightness();
     includeRemoteIslands=preferences.getBool("mapIslands",false);
     displayMask=preferences.getUShort("display",allHazards);
@@ -1472,7 +1430,7 @@ void loop() {
                 preferences.putUChar("brightness",manualBrightness);
                 setDimming(Dimming::Manual);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=514 && touch.x<748) {
-                setDimming(static_cast<Dimming>((static_cast<unsigned>(dimming)+1)%3));
+                setDimming(dimming==Dimming::Manual?Dimming::Clock:Dimming::Manual);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
                 includeRemoteIslands=!includeRemoteIslands;
                 preferences.putBool("mapIslands",includeRemoteIslands);
@@ -1547,13 +1505,9 @@ void loop() {
     }
     uint32_t now=millis();
     updateAlarm(now);
-    if (dimming==Dimming::Camera) updateCameraLight(now);
-    if (dimming!=Dimming::Manual && now-lastDimStep>=250) {
-        lastDimStep=now;
-        applyBrightness();
-    }
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
+        if (dimming==Dimming::Clock) applyBrightness();
         if (live.expire(now)) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
