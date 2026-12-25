@@ -3,6 +3,18 @@
 
 // Work on copies only. A frame can contain several independently expiring warnings.
 class LiveReports : public ReportList {
+    static unsigned dcxMinutes(const Report &r) {
+        switch (r.dcxDuration) {
+        case 1: return 6*60;
+        case 2: return 12*60;
+        case 3: return 24*60;
+        default: return 24*60;
+        }
+    }
+    static bool dcxExpired(const Report &r,uint32_t now,time_t utc) {
+        const unsigned seconds=dcxMinutes(r)*60;
+        return utc && r.issued ? utc>=r.issued+seconds : now-r.started>=seconds*1000u;
+    }
     struct Layout { unsigned start, warning, region, count; };
     static Layout layout(unsigned h) {
         switch (h) {
@@ -116,6 +128,13 @@ public:
         bool changed=false;
         for (unsigned i=0;i<count;++i) {
             auto &r=history[i];
+            if (r.dcx) {
+                if (!r.issued && utc) r.issued=utc;
+                if (dcxExpired(r,now,utc)) { changed=true; continue; }
+                if (i!=n) history[n]=std::move(r);
+                ++n;
+                continue;
+            }
             if (!r.issued && utc) r.issued=QzssDcr::issueTime(r.frame);
             uint8_t before[32];
             std::memcpy(before,r.frame,sizeof before);
@@ -131,6 +150,28 @@ public:
 
     bool add(Report r,uint32_t now,const ReportList &archive) {
         const auto utc=QzssDcr::receiverTime();
+        if (r.dcx) {
+            unsigned n=0;
+            bool removed=false;
+            for (unsigned i=0;i<count;++i) {
+                auto &old=history[i];
+                const bool same=old.dcx && old.training==r.training && old.dcxProvider==r.dcxProvider && old.hazard==r.hazard;
+                const bool replace=same && (r.dcxMessageType==2 || old.dcxTargetKey==r.dcxTargetKey);
+                if (replace) { removed=true; continue; }
+                if (i!=n) history[n]=std::move(old);
+                ++n;
+            }
+            count=n;
+            if (r.dcxCleared || dcxExpired(r,now,utc)) return removed;
+            for (unsigned i=0;i<count;++i) if (history[i].id==r.id) return false;
+            unsigned pos=0;
+            if (r.training) while (pos<count && !history[pos].training) ++pos;
+            if (pos==HISTORY_CAPACITY) return false;
+            if (count<HISTORY_CAPACITY) ++count;
+            for (unsigned i=count-1;i>pos;--i) history[i]=std::move(history[i-1]);
+            history[pos]=std::move(r);
+            return true;
+        }
         // A clear can expire sooner than the warning it superseded.
         for (unsigned i=1;i<archive.count;++i) {
             const auto &old=archive.at(i);

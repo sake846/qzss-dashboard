@@ -11,8 +11,7 @@ cache.mkdir(exist_ok=True)
 sys.path.insert(0, str(cache / "gis_lib"))
 import numpy as np
 import shapefile
-from shapely import LineString, union_all
-from shapely.geometry import shape as make_geometry
+from shapely import LineString, snap, union_all
 
 sources = {
     "20190125_AreaForecastLocalEEW": 1,
@@ -24,7 +23,7 @@ sources = {
     "20190125_AreaMarineAJ": 14,
 }
 areas = {}
-prefecture_geometries = {}
+prefecture_boundary_lines = {}
 for name, hazard in sources.items():
     path = cache / (name + ".zip")
     if not path.exists():
@@ -35,12 +34,10 @@ for name, hazard in sources.items():
         data = archive.read(dbf[:-3] + "shp")
         reader = shapefile.Reader(shp=BytesIO(data), dbf=BytesIO(dbf_data))
         records = reader.records()
-        geometry_shapes = reader.iterShapes() if hazard == 8 else None
     # Read multipart XY arrays directly to avoid millions of Python point objects.
     offset = 100
     eew = sorted(int(r[0]) for r in records) if hazard == 1 else []
     for record in records:
-        geometry = next(geometry_shapes) if geometry_shapes is not None else None
         start = offset + 8
         offset = start + 2 * struct.unpack_from(">I", data, offset + 4)[0]
         if not record[0].isdigit():
@@ -48,7 +45,6 @@ for name, hazard in sources.items():
         code = int(record[0])
         if hazard == 8:
             prefecture = int(record[0][:2])
-            prefecture_geometries.setdefault(prefecture, []).append(make_geometry(geometry.__geo_interface__))
         if hazard == 1:
             code = eew.index(code) + (1 if code < 9900 else 57)
         if "1saibun" in name and code not in (130010,130020,130030,130040):
@@ -74,13 +70,16 @@ for name, hazard in sources.items():
         if not paths:
             paths = [np.rint(xy[:1]*1000).astype(int)]
         areas.setdefault((hazard,code),[]).extend(paths)
+        if hazard == 8:
+            prefecture_boundary_lines.setdefault(prefecture,[]).extend(
+                LineString(path.astype(float)/1000.0) for path in paths
+            )
     print(name, len(records), flush=True)
 
-# Derive shared prefecture borders from the same JMA municipality polygons used
-# for the detailed boundaries so both levels line up in the close map view.
-prefectures = sorted(prefecture_geometries)
-prefecture_shapes = [union_all(prefecture_geometries[prefecture]) for prefecture in prefectures]
-prefecture_edges = [shape.boundary for shape in prefecture_shapes]
+# Derive prefecture borders from the exact simplified, rounded municipality
+# outlines stored above. Shared border segments therefore match pixel-for-pixel.
+prefectures = sorted(prefecture_boundary_lines)
+prefecture_edges = [union_all(prefecture_boundary_lines[prefecture]) for prefecture in prefectures]
 prefecture_paths = []
 
 def collect_prefecture_paths(geometry):
@@ -88,7 +87,7 @@ def collect_prefecture_paths(geometry):
         return
     if geometry.geom_type in ("LineString", "LinearRing"):
         line = geometry.simplify(0.001, preserve_topology=False)
-        if line.geom_type == "LineString" and len(line.coords) >= 2 and line.length >= 0.001:
+        if line.geom_type == "LineString" and len(line.coords) >= 2 and line.length > 0:
             prefecture_paths.append(line)
     elif hasattr(geometry, "geoms"):
         for part in geometry.geoms:
@@ -101,7 +100,10 @@ for i, first in enumerate(prefecture_edges):
         if (first_bounds[0] > second_bounds[2] or second_bounds[0] > first_bounds[2] or
                 first_bounds[1] > second_bounds[3] or second_bounds[1] > first_bounds[3]):
             continue
-        collect_prefecture_paths(first.intersection(second))
+        # Neighboring municipality outlines can differ slightly after rounding.
+        # Snap one prefecture's linework to the other's before intersecting so
+        # short shared border pieces are retained instead of leaving visible gaps.
+        collect_prefecture_paths(snap(first,second,0.003).intersection(second))
 
 # Additional DCR codes that designate a union of several JMA areas.
 for code, children in {

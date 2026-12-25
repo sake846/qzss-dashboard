@@ -3,6 +3,7 @@
 #include "QzssFrameBits.h"
 #include "QzssReportId.h"
 #include "QzssMessageFormat.h"
+#include "QzssDcxMessageFormat.h"
 #include "QzssDcrCodeTables.h"
 #include <cstring>
 #include <string>
@@ -23,6 +24,7 @@ struct MapOverlay {
     bool hasCoordinate = false;
     uint8_t coordinateHazard = 0;
     std::vector<const JmaAreas::Area *> details;
+    std::vector<QzssDcx::Ellipse> ellipses;
 };
 
 namespace MapOverlayBuilder {
@@ -264,6 +266,32 @@ inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
     }
     return overlay;
 }
+
+inline MapOverlay decodeDcx(const QzssDcx::Message &message) {
+    MapOverlay overlay;
+    using QzssDcrCodeTables::Id;
+    if (message.targetLayoutSupported && message.jAlert && message.townList) {
+        for (unsigned i=0;i<message.townCount;++i)
+            addRegionCode(overlay,Id::LocalGovernment,uint64_t(message.towns[i])*100ULL);
+    } else if (message.targetLayoutSupported && message.jAlert) {
+        for (unsigned i=0;i<47;++i) if (message.prefectures&(uint64_t{1}<<i)) {
+            addPrefecture(overlay,i+1);
+            ++overlay.regionCount;
+        }
+    } else if (message.targetLayoutSupported && message.municipality) {
+        addRegionCode(overlay,Id::LocalGovernment,uint64_t(message.municipality)*100ULL);
+    }
+    for (const auto &ellipse:message.ellipse) if (ellipse.present) {
+        overlay.ellipses.push_back(ellipse);
+        if (!overlay.hasCoordinate) {
+            overlay.latitude=ellipse.latitude;
+            overlay.longitude=ellipse.longitude;
+            overlay.hasCoordinate=true;
+            overlay.coordinateHazard=15;
+        }
+    }
+    return overlay;
+}
 } // namespace MapOverlayBuilder
 
 inline bool validL1s(const uint8_t *frame) {
@@ -300,6 +328,10 @@ struct Report {
     std::vector<std::string> instructions{};
     std::vector<std::string> targets{};
     std::vector<QzssDcr::RegionGroup> regionGroups{};
+    bool dcx=false;
+    uint8_t dcxProvider=0, dcxMessageType=0, dcxDuration=0;
+    bool dcxCleared=false;
+    uint64_t dcxTargetKey=0;
 };
 
 class ReportList {
@@ -311,6 +343,11 @@ public:
     unsigned count=0;
     uint16_t displayMask=0xffff;
     const Report &at(unsigned offset) const { return history[(head + offset) % HISTORY_CAPACITY]; }
+
+    static bool enabled(uint16_t mask,const Report &report) {
+        const unsigned bit=report.dcx?15:report.hazard;
+        return bit<16 && (mask&(uint16_t{1}<<bit));
+    }
 
     unsigned groupCount() const {
         unsigned groups=0;
@@ -366,8 +403,9 @@ public:
         MapOverlay combined;
         for (unsigned i=0;i<count;++i) {
             const auto &map=at(i).map;
-            if (at(i).groupKey!=key || (excludeRegional && (at(i).hazard==14 || at(i).hazard==10))) continue;
+            if (at(i).groupKey!=key || (excludeRegional && !at(i).dcx && (at(i).hazard==14 || at(i).hazard==10))) continue;
             combined.prefectures|=map.prefectures;
+            combined.ellipses.insert(combined.ellipses.end(),map.ellipses.begin(),map.ellipses.end());
             for (unsigned p=1;p<=47;++p)
                 if (map.seismicIntensityByPrefecture[p]>combined.seismicIntensityByPrefecture[p])
                     combined.seismicIntensityByPrefecture[p]=map.seismicIntensityByPrefecture[p];
@@ -394,7 +432,7 @@ public:
         unsigned kept=0;
         for (unsigned i=0;i<count;++i) {
             auto &r=history[(head+i)%HISTORY_CAPACITY];
-            if (!(mask & (1u<<r.hazard))) continue;
+            if (!enabled(mask,r)) continue;
             if (kept!=i) history[(head+kept)%HISTORY_CAPACITY]=std::move(r);
             ++kept;
         }
@@ -421,10 +459,53 @@ class Receiver : public ReportList {
                (static_cast<uint64_t>(minute)<<4) | classification;
     }
 
+    bool receiveDcx(const uint8_t *frame,uint32_t now) {
+        QzssDcx::Message decoded;
+        if (!QzssDcx::decode(frame,decoded)) { ++failed; return false; }
+        if (!(displayMask&(uint16_t{1}<<15))) return false;
+        const auto id=QzssDcr::reportId(frame);
+        for (unsigned i=0;i<count;++i) if (at(i).id==id) {
+            ++history[(head+i)%HISTORY_CAPACITY].repeats;
+            return false;
+        }
+        std::string body;
+        std::vector<std::string> instructions,targets;
+        const time_t received=QzssDcr::receiverTime();
+        if (!QzssDcx::format(decoded,body,received,&instructions,&targets) || body.empty()) {
+            ++failed;
+            return false;
+        }
+        head=(head+HISTORY_CAPACITY-1)%HISTORY_CAPACITY;
+        if (count<HISTORY_CAPACITY) ++count;
+        auto &report=history[head];
+        report={};
+        report.id=id;
+        report.groupKey=id;
+        report.hazard=static_cast<uint8_t>(decoded.hazard);
+        report.sv=sv;
+        report.repeats=1;
+        report.training=decoded.test;
+        report.received=received;
+        report.text=std::move(body);
+        report.map=MapOverlayBuilder::decodeDcx(decoded);
+        std::memcpy(report.frame,frame,sizeof report.frame);
+        report.started=now;
+        report.issued=received;
+        report.instructions=std::move(instructions);
+        report.targets=std::move(targets);
+        report.dcx=true;
+        report.dcxProvider=static_cast<uint8_t>(decoded.provider);
+        report.dcxMessageType=static_cast<uint8_t>(decoded.messageType);
+        report.dcxDuration=static_cast<uint8_t>(decoded.duration);
+        report.dcxCleared=decoded.cleared;
+        report.dcxTargetKey=QzssDcx::targetKey(decoded);
+        return true;
+    }
+
 public:
-    unsigned qsm = 0, valid = 0, mt43 = 0, badNmea = 0, badFrame = 0, failed = 0;
+    unsigned qsm = 0, valid = 0, mt43 = 0, mt44 = 0, badNmea = 0, badFrame = 0, failed = 0;
     unsigned sv = 0, mt = 0;
-    uint32_t lastValid = 0, lastQsm = 0, lastMt43 = 0;
+    uint32_t lastValid = 0, lastQsm = 0, lastMt43 = 0, lastMt44 = 0;
     // True only for a newly decoded bulletin.
     bool feed(uint8_t byte, uint32_t now, time_t reference=0) {
         using namespace QzssDcr;
@@ -446,6 +527,11 @@ public:
         lastValid = now;
         sv = satellite(msg.satelliteId);
         mt = frame[1] >> 2;
+        if (mt==44) {
+            ++mt44;
+            lastMt44=now;
+            return receiveDcx(frame,now);
+        }
         if (mt != 43) return false;
         ++mt43;
         lastMt43 = now;
