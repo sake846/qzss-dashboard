@@ -15,6 +15,7 @@
 
 struct MapOverlay {
     uint64_t prefectures = 0;
+    uint8_t seismicIntensityByPrefecture[48]{};
     uint16_t regionCount = 0;
     uint16_t regionsOutsideJapan = 0;
     double latitude = 0;
@@ -226,9 +227,15 @@ inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
     case 3:
         for (unsigned i=0;i<16;++i) {
             const unsigned bit=69+i*9;
-            if (QzssDcr::getBits(frame,bit,3)) {
+            const unsigned intensity=QzssDcr::getBits(frame,bit,3);
+            if (intensity) {
                 const unsigned code=QzssDcr::getBits(frame,bit+3,6);
-                if (code) { ++overlay.regionCount; addPrefecture(overlay,code); }
+                if (code) {
+                    ++overlay.regionCount;
+                    addPrefecture(overlay,code);
+                    if (code<=47 && intensity>overlay.seismicIntensityByPrefecture[code])
+                        overlay.seismicIntensityByPrefecture[code]=intensity;
+                }
             }
         }
         break;
@@ -361,6 +368,9 @@ public:
             const auto &map=at(i).map;
             if (at(i).groupKey!=key || (excludeRegional && (at(i).hazard==14 || at(i).hazard==10))) continue;
             combined.prefectures|=map.prefectures;
+            for (unsigned p=1;p<=47;++p)
+                if (map.seismicIntensityByPrefecture[p]>combined.seismicIntensityByPrefecture[p])
+                    combined.seismicIntensityByPrefecture[p]=map.seismicIntensityByPrefecture[p];
             for (auto area:map.details) {
                 auto &v=combined.details;
                 if (std::find(v.begin(),v.end(),area)==v.end()) v.push_back(area);

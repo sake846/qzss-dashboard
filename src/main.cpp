@@ -108,6 +108,14 @@ uint32_t floodColor(unsigned level) {
     return infoBlue;
 }
 
+uint32_t seismicMapColor(unsigned code) {
+    if (code==1) return 0x477dff; // DCR groups intensities below 4 together.
+    if (code==2) return 0xffd34d; // 4
+    if (code==3 || code==4) return 0xff8a3d; // 5 weak / strong
+    if (code>=5 && code<=7) return warningRed; // 6 weak or higher
+    return infoBlue;
+}
+
 // Preview operational colors in the demo without changing the training flag.
 bool useTrainingColors(const Report &r) {
     return r.training && !demo;
@@ -427,14 +435,19 @@ void finishPage() {
 
 constexpr int marineColumnWidth=228;
 
+unsigned regionalGroupKey(RegionalDisplay::Category category) {
+    if (category.hazard==10 && (category.code==2 || category.code==21)) return 10*64+2;
+    return category.hazard*64+category.code;
+}
+
 // RegionalDisplay::order keeps repeated reports for each region together.
 unsigned regionCount(RegionalDisplay::Category category) {
-    unsigned count=0,previous=0;
-    for (const auto &w:warnings) if (w.category==category && w.region!=previous) {
-        previous=w.region;
-        ++count;
-    }
-    return count;
+    std::vector<unsigned> regions;
+    for (const auto &w:warnings)
+        if (regionalGroupKey(w.category)==regionalGroupKey(category) &&
+            std::find(regions.begin(),regions.end(),w.region)==regions.end())
+            regions.push_back(w.region);
+    return regions.size();
 }
 
 void appendRegionalLines(bool subdued,unsigned hazard) {
@@ -442,53 +455,65 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
     RegionalDisplay::order(warnings);
     const bool mixedTimes=std::any_of(warnings.begin(),warnings.end(),
         [](const auto &w){return w.header!=issue;});
-    RegionalDisplay::Category prev{};
     const bool weather=hazard==10;
-    bool twoColumns=false,canPair=false;
     lcd().setFont(&fonts::lgfxJapanGothic_24);
+    std::vector<unsigned> groups;
     for (const auto &w:warnings) {
-        if (w.category.hazard!=hazard) continue;
-        const uint32_t color=subdued?muted:categoryColor(w.category);
-        std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
-        if (w.status==1) text+="（訂正）";
-        if (w.status==2) text+="（取消）";
-        if (prev!=w.category)
-            twoColumns=!mixedTimes;
-        const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
-        // Fill the last row's second column before starting a new page.
-        if (compact && canPair && prev==w.category) {
-            lines.back().right=std::move(text);
-            canPair=false;
-            continue;
+        if (w.category.hazard==hazard &&
+            std::find(groups.begin(),groups.end(),regionalGroupKey(w.category))==groups.end())
+            groups.push_back(regionalGroupKey(w.category));
+    }
+    for (const auto group:groups) {
+        if (lines.size()%pageRows()) finishPage();
+        RegionalDisplay::Category prev{};
+        bool twoColumns=false,canPair=false;
+        for (const auto &w:warnings) {
+            if (w.category.hazard!=hazard || regionalGroupKey(w.category)!=group) continue;
+            const uint32_t color=subdued?muted:categoryColor(w.category);
+            std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
+            if (w.status==1) text+="（訂正）";
+            if (w.status==2) text+="（取消）";
+            if (prev!=w.category) {
+                twoColumns=!mixedTimes;
+                canPair=false;
+            }
+            const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
+            if (compact && canPair && prev==w.category) {
+                lines.back().right=std::move(text);
+                canPair=false;
+                continue;
+            }
+            canPair=compact;
+            auto addHeading=[&]() {
+                auto heading=RegionalDisplay::name(weather?Table::WeatherRelatedDisasterSubCategory:Table::MarineWarningCode,w.category.code);
+                if (w.category.cancelled) heading+="（取消）";
+                else if (weather && w.category.cleared) heading+="（解除）";
+                if (prev==w.category) heading+="（続き）";
+                lines.push_back({heading,true,color,w.header,w.category});
+                prev=w.category;
+            };
+            if (prev!=w.category && lines.size()%pageRows() && pageRows()-lines.size()%pageRows()<2)
+                finishPage();
+            if (prev!=w.category || lines.size()%pageRows()==0) addHeading();
+            std::string stamp;
+            if (mixedTimes) {
+                const auto end=w.header.find("】 ");
+                stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
+                if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
+            }
+            const int width=mixedTimes?284:482;
+            const std::vector<std::string> name={text};
+            const auto fragments=layoutRegionNames(name,[](const std::string &value) {
+                return lcd().textWidth(value.c_str());
+            },width,width,1);
+            for (unsigned i=0;i<fragments.size();++i) {
+                if (lines.size()%pageRows()==0) addHeading();
+                lines.push_back({fragments[i].cells[0],false,color,stamp});
+                lines.back().continuation=i!=0;
+                lines.back().region=true;
+            }
         }
-        canPair=compact;
-        auto addHeading=[&]() {
-            finishPage();
-            auto heading=RegionalDisplay::name(weather?Table::WeatherRelatedDisasterSubCategory:Table::MarineWarningCode,w.category.code);
-            if (w.category.cancelled) heading+="（取消）";
-            else if (weather && w.category.cleared) heading+="（解除）";
-            if (prev==w.category) heading+="（続き）";
-            lines.push_back({heading,true,color,w.header,w.category});
-            prev=w.category;
-        };
-        if (prev!=w.category || lines.size()%pageRows()==0) addHeading();
-        std::string stamp;
-        if (mixedTimes) {
-            const auto end=w.header.find("】 ");
-            stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
-            if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
-        }
-        const int width=mixedTimes?284:482;
-        const std::vector<std::string> name={text};
-        const auto fragments=layoutRegionNames(name,[](const std::string &value) {
-            return lcd().textWidth(value.c_str());
-        },width,width,1);
-        for (unsigned i=0;i<fragments.size();++i) {
-            if (lines.size()%pageRows()==0) addHeading();
-            lines.push_back({fragments[i].cells[0],false,color,stamp});
-            lines.back().continuation=i!=0;
-            lines.back().region=true;
-        }
+        if (lines.size()%pageRows()) finishPage();
     }
     lcd().setFont(&fonts::lgfxJapanGothic_24);
 }
@@ -1022,16 +1047,59 @@ void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
     }
 }
 
-MapOverlay pageMap(RegionalDisplay::Category category) {
-    if (!category) return view().groupMap(selected,!warnings.empty());
-    MapOverlay result;
-    unsigned previous=0;
+struct RegionalMapColors {
+    uint32_t fill=0,stroke=0;
+};
+
+void includeRegionalColor(RegionalMapColors &colors,uint32_t color) {
+    if (!colors.stroke) {
+        colors.fill=colors.stroke=color;
+    } else if ((colors.fill==warningRed && color==advisoryGold) ||
+               (colors.fill==advisoryGold && color==warningRed)) {
+        colors.fill=advisoryGold;
+        colors.stroke=warningRed;
+    } else {
+        colors.fill=colors.stroke=strongerColor(colors.stroke,color);
+    }
+}
+
+struct RegionalPageMap {
+    MapOverlay overlay;
+    RegionalMapColors prefectureColors[47]{};
+    std::vector<std::pair<const JmaAreas::Area *,RegionalMapColors>> detailColors;
+};
+
+RegionalPageMap pageMap(RegionalDisplay::Category category) {
+    RegionalPageMap result;
+    if (!category) {
+        result.overlay=view().groupMap(selected,!warnings.empty());
+        return result;
+    }
+    const unsigned group=regionalGroupKey(category);
     for (const auto &w:warnings) {
-        if (w.category!=category || w.region==previous) continue;
-        if (category.hazard==10)
-            MapOverlayBuilder::addRegionCode(result,MapOverlayBuilder::Code::WeatherForecastRegion,w.region);
-        else MapOverlayBuilder::addMarineRegion(result,w.region);
-        previous=w.region;
+        if (regionalGroupKey(w.category)!=group) continue;
+        MapOverlay region;
+        if (w.category.hazard==10)
+            MapOverlayBuilder::addRegionCode(region,MapOverlayBuilder::Code::WeatherForecastRegion,w.region);
+        else if (w.category.hazard==14)
+            MapOverlayBuilder::addMarineRegion(region,w.region);
+        result.overlay.prefectures|=region.prefectures;
+        result.overlay.regionCount=static_cast<uint16_t>(result.overlay.regionCount+region.regionCount);
+        result.overlay.regionsOutsideJapan=static_cast<uint16_t>(result.overlay.regionsOutsideJapan+region.regionsOutsideJapan);
+        const auto color=categoryColor(w.category);
+        for (unsigned p=0;p<47;++p) if (region.prefectures&(uint64_t{1}<<p))
+            includeRegionalColor(result.prefectureColors[p],color);
+        for (auto area:region.details) {
+            if (std::find(result.overlay.details.begin(),result.overlay.details.end(),area)==result.overlay.details.end())
+                result.overlay.details.push_back(area);
+            auto found=std::find_if(result.detailColors.begin(),result.detailColors.end(),
+                [&](const auto &item){return item.first==area;});
+            if (found==result.detailColors.end()) {
+                RegionalMapColors colors;
+                includeRegionalColor(colors,color);
+                result.detailColors.push_back({area,colors});
+            } else includeRegionalColor(found->second,color);
+        }
     }
     return result;
 }
@@ -1055,7 +1123,8 @@ void drawJapanMap() {
     const auto category=currentCategory();
     const bool sea=category.hazard==14;
     const uint32_t areaColor=displayColor(category);
-    const MapOverlay combined=view().count?pageMap(category):MapOverlay{};
+    const auto regionalMap=pageMap(category);
+    const MapOverlay combined=view().count?regionalMap.overlay:MapOverlay{};
     uint32_t pointColor=0;
     uint32_t prefectureColors[47]{};
     if (!category && view().count) {
@@ -1069,6 +1138,22 @@ void drawJapanMap() {
                     prefectureColors[p]=strongerColor(prefectureColors[p],reportColor(r,p+1));
         }
     }
+    for (unsigned p=0;p<47;++p) {
+        const unsigned intensity=combined.seismicIntensityByPrefecture[p+1];
+        if (intensity) prefectureColors[p]=subdued?muted:seismicMapColor(intensity);
+    }
+    auto prefectureStroke=[&](unsigned p) {
+        if (subdued) return muted;
+        if (category && regionalMap.prefectureColors[p].stroke) return regionalMap.prefectureColors[p].stroke;
+        if (category) return areaColor;
+        return prefectureColors[p];
+    };
+    auto prefectureFill=[&](unsigned p) {
+        if (subdued) return muted;
+        if (category && regionalMap.prefectureColors[p].fill) return regionalMap.prefectureColors[p].fill;
+        if (category) return areaColor;
+        return prefectureColors[p];
+    };
     viewport=japanOverview;
     if (gpsFix) viewport={"自動",gpsLatitude,gpsLongitude,2.0};
     if (view().count) fitReportTargets(category?&combined:nullptr);
@@ -1076,8 +1161,13 @@ void drawJapanMap() {
     drawLandBackground();
     const MapOverlay *overlay=view().groupCount()?&combined:nullptr;
     lcd().setClipRect(24+mapShiftX,74,684,622);
-    auto detailColor=[&](const JmaAreas::Area *area) {
-        if (category || subdued) return areaColor;
+    auto detailColorsFor=[&](const JmaAreas::Area *area) -> RegionalMapColors {
+        if (subdued) return {muted,muted};
+        if (category) {
+            const auto found=std::find_if(regionalMap.detailColors.begin(),regionalMap.detailColors.end(),
+                [&](const auto &item){return item.first==area;});
+            return found==regionalMap.detailColors.end()?RegionalMapColors{areaColor,areaColor}:found->second;
+        }
         uint32_t stroke=0;
         const auto size=view().groupSize(selected);
         for (unsigned i=0;i<size;++i) {
@@ -1087,7 +1177,7 @@ void drawJapanMap() {
             stroke=strongerColor(stroke,reportColor(r));
             if (stroke==warningRed) break;
         }
-        return stroke;
+        return {stroke,stroke};
     };
     if (combined.prefectures || !combined.details.empty()) {
         MapShade shade;
@@ -1108,11 +1198,12 @@ void drawJapanMap() {
                 if (i) shade.edge(px,py,x,y);
                 px=x; py=y;
             }
-            paint(mapLand,category?areaColor:prefectureColors[ring.prefecture-1]);
+            paint(mapLand,prefectureFill(ring.prefecture-1));
         }
         for (auto area:combined.details) {
             const auto hazard=area->key/10000000;
             if (hazard==5) continue; // Open coastal paths have no interior.
+            const auto colors=detailColorsFor(area);
             int px=0,py=0;
             visitArea(*area,[&](double lat,double lon,bool first) {
                 int x,y;
@@ -1120,7 +1211,7 @@ void drawJapanMap() {
                 if (!first) shade.edge(px,py,x,y);
                 px=x; py=y;
             });
-            paint(hazard==14?mapSea:mapLand,detailColor(area));
+            paint(hazard==14?mapSea:mapLand,colors.fill);
         }
     }
     drawMunicipalBoundaries();
@@ -1134,11 +1225,11 @@ void drawJapanMap() {
             mapPoint(a.lat,a.lon,x1,y1);
             mapPoint(b.lat,b.lon,x2,y2);
             const bool selectedRegion=overlay && (overlay->prefectures&(uint64_t{1}<<(ring.prefecture-1)));
-            lcd().drawLine(x1,y1,x2,y2,selectedRegion?(category?areaColor:prefectureColors[ring.prefecture-1]):mapPrefecture);
+            lcd().drawLine(x1,y1,x2,y2,selectedRegion?prefectureStroke(ring.prefecture-1):mapPrefecture);
         }
     }
     for (auto area:combined.details) {
-        const auto stroke=detailColor(area);
+        const auto stroke=detailColorsFor(area).stroke;
         int px=0,py=0;
         visitArea(*area,[&](double lat,double lon,bool first) {
             int x,y;
