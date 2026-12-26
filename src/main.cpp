@@ -2594,7 +2594,9 @@ void loop() {
     if (gpsReady && millis()-lastByte>=15000) beginGpsProbe();
     if (gpsProbeActive) serviceGpsProbe();
     Stream &input=gnssStream();
-    while (gpsReady && input.available()) {
+    const auto receiveStart=micros();
+    for (unsigned bytes=0;gpsReady && bytes<512 && input.available();++bytes) {
+        if (bytes && bytes%32==0 && micros()-receiveStart>=2500) break;
         int b=input.read();
         if (b<0) break;
         seen=true;
@@ -2746,5 +2748,5 @@ void loop() {
         }
         if (receiverDetails) drawReceiverDetailsValues(afterDraw);
     }
-    delay(4);
+    delay(gpsReady && input.available()?1:4);
 }
