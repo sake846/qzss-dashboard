@@ -1,6 +1,4 @@
 #include <M5Unified.h>
-#include <USBHost.h>
-#include <USBHostSerial.h>
 #include <FS.h>
 #include <Preferences.h>
 #include <cmath>
@@ -20,6 +18,7 @@
 #include "JmaPrefectureBoundaries.h"
 #include "FloodRiverData.h"
 #include "GnssDcrInput.h"
+#include "UsbVcpStream.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -41,7 +40,7 @@ const ReportList &view() {
     return visible;
 }
 HardwareSerial gps(1);
-USBHostSerialClass usbGps;
+UsbVcpStream usbGps;
 enum class GnssPort : uint8_t { Grove, Usb };
 enum class GnssModule : uint8_t { Generic, At6668, UbloxM10, Ag3335 };
 GnssPort gnssPort=GnssPort::Grove;
@@ -2070,11 +2069,11 @@ void setup() {
     cfg.external_display_value=0;
     cfg.output_power=true;
     M5.begin(cfg);
-    usbHostStarted=USBHost.begin();
-    if (usbHostStarted) {
-        M5.Power.setExtOutput(true,m5::ext_USB);
-        usbGps.begin(gpsProbeRates[0]);
-    }
+    // Let the USB host stack start listening before powering the Tab5 USB-A jack.
+    M5.Power.setExtOutput(false,m5::ext_USB);
+    usbHostStarted=usbGps.begin(gpsProbeRates[0]);
+    delay(500);
+    M5.Power.setExtOutput(true,m5::ext_USB);
     Serial.begin(115200);
     setenv("TZ","JST-9",1);
     tzset();
@@ -2111,7 +2110,6 @@ void setup() {
 }
 
 void loop() {
-    if (usbHostStarted) USBHost.task();
     if (gpsFix && millis()-lastFix>=fixTimeout) {
         gpsFix=false;
         mapFrameDirty=true;
