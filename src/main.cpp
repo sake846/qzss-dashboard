@@ -217,6 +217,16 @@ uint32_t reportColor(const Report &r,unsigned prefecture=0) {
     }
     return infoBlue;
 }
+uint32_t reportHeadingColor(const Report &report) {
+    const auto color=reportColor(report);
+    if (report.dcx || report.hazard!=3 || color!=infoBlue) return color;
+    const auto &intensities=report.map.seismicIntensityByPrefecture;
+    const auto highest=*std::max_element(std::begin(intensities),std::end(intensities));
+    if (highest>=5) return warningRed;
+    if (highest>=3) return advisoryGold;
+    return infoBlue;
+}
+
 constexpr uint16_t allHazards = (1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|
                                 (1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<14)|(1u<<15);
 struct FilterOption { uint8_t hazard; const char *label; };
@@ -919,9 +929,10 @@ void selectReport(unsigned index) {
             if (!member) issue=body.substr(0,split);
             const std::string stamp(body.substr(0,split));
             body.remove_prefix(split+1);
+            if (report.dcx && body.starts_with("DCX / ")) body.remove_prefix(6);
             const auto titleEnd=body.find('\n');
             const std::string sectionTitle(body.substr(0,titleEnd));
-            sections.push_back({lines.size(),sectionTitle,stamp,reportColor(report)});
+            sections.push_back({lines.size(),sectionTitle,stamp,reportHeadingColor(report)});
             if (!member && headerLines(sectionTitle,maxLineWidth-1).size()<=2) {
                 if (titleEnd==body.npos) body={};
                 else body.remove_prefix(titleEnd+1);
@@ -933,7 +944,7 @@ void selectReport(unsigned index) {
         bool instruction=false,atLineStart=true;
         bool wrappedLine=false;
         bool paragraphStart=false;
-        const auto headingColor=reportColor(report);
+        const auto headingColor=reportHeadingColor(report);
         std::string line;
         auto flush=[&]() {
             auto color=title?headingColor:0u;
@@ -1673,7 +1684,7 @@ uint32_t displayColor(RegionalDisplay::Category category) {
     for (unsigned i=0;i<members;++i) {
         const auto &r=view().groupMember(selected,i);
         if (!r.dcx && !warnings.empty() && (r.hazard==10 || r.hazard==14)) continue;
-        color=strongerColor(color,reportColor(r));
+        color=strongerColor(color,reportHeadingColor(r));
     }
     return color?color:infoBlue;
 }
@@ -2011,13 +2022,17 @@ void drawReport() {
             if (firstNewline!=std::string::npos)
                 heading=r.text.substr(firstNewline+1,next-firstNewline-1);
         }
-        lcd().fillRoundRect(px+16,76,pw-32,54,10,accent);
+        uint32_t headingBackground=0;
+        for (int shift:{0,8,16})
+            headingBackground|=((3*((panel>>shift)&255)+((accent>>shift)&255))/4)<<shift;
+        lcd().fillRoundRect(px+16,76,pw-32,54,10,headingBackground);
+        lcd().drawRoundRect(px+16,76,pw-32,54,10,accent);
         const int headingWidth=fullWidth?1202:488;
         lcd().setFont(&fonts::lgfxJapanGothic_32);
         if (lcd().textWidth(heading.c_str())<=headingWidth-1) {
             const int x=px+16+(pw-32-lcd().textWidth(heading.c_str()))/2;
-            label(x,87,heading.c_str(),bg,32);
-            label(x+1,87,heading.c_str(),bg,32);
+            label(x,87,heading.c_str(),accent,32);
+            label(x+1,87,heading.c_str(),accent,32);
         } else {
             auto wrapped=headerLines(heading,headingWidth-1);
             if (wrapped.size()>2) {
@@ -2034,8 +2049,8 @@ void drawReport() {
                 const auto &text=wrapped[i].cells[0];
                 const int x=px+16+(pw-32-lcd().textWidth(text.c_str()))/2;
                 const int y=wrapped.size()==1?91:79+i*24;
-                label(x,y,text.c_str(),bg,24);
-                label(x+1,y,text.c_str(),bg,24);
+                label(x,y,text.c_str(),accent,24);
+                label(x+1,y,text.c_str(),accent,24);
             }
         }
         lcd().fillRoundRect(px+16,142,5,25,2,accent);
