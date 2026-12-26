@@ -163,9 +163,11 @@ void UsbVcpDriver::handleNewDevice(usb_device_handle_t device) {
 }
 
 void UsbVcpDriver::handleEvent(const cdc_acm_host_dev_event_data_t *event,void *argument) {
-    if (event->type==CDC_ACM_HOST_DEVICE_DISCONNECTED) {
+    if (event->type==CDC_ACM_HOST_DEVICE_DISCONNECTED || event->type==CDC_ACM_HOST_ERROR) {
         auto *self=static_cast<UsbVcpDriver*>(argument);
-        self->connected_.store(false,std::memory_order_release);
+        const bool wasConnected=self->connected_.exchange(false,std::memory_order_acq_rel);
+        if (event->type==CDC_ACM_HOST_ERROR && wasConnected)
+            ESP_LOGW("UsbVcpHost","USB serial transfer failed (%d), reopening",event->data.error);
         xSemaphoreGive(self->disconnected_);
     }
 }
@@ -199,6 +201,9 @@ void UsbVcpDriver::serialTask(void *argument) {
             .data_cb=handleRx,
             .user_arg=self,
         };
+        // Clear the previous session's notification before opening. An
+        // error or disconnect during open must reach the new session.
+        while (xSemaphoreTake(self->disconnected_,0)==pdTRUE) {}
         cdc_acm_dev_hdl_t cdcDevice=nullptr;
         std::unique_ptr<CdcAcmDevice> vcp(VCP::open(&config));
         if (!vcp) {
@@ -213,7 +218,6 @@ void UsbVcpDriver::serialTask(void *argument) {
         }
         ESP_LOGI("UsbVcpHost","USB serial interface opened (%s)",self->fallbackCdc_?"CDC-ACM":"VCP adapter");
 
-        while (xSemaphoreTake(self->disconnected_,0)==pdTRUE) {}
         auto applyLineCoding=[&](uint32_t baud) {
             cdc_acm_line_coding_t requested=self->lineCoding_;
             requested.dwDTERate=baud;

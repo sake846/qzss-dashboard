@@ -54,6 +54,7 @@ bool usbHostStarted=false;
 bool usbVbusEnabled=false;
 enum class UsbRecovery : uint8_t { Watching, PowerOff, Retried };
 UsbRecovery usbRecovery=UsbRecovery::Watching;
+constexpr uint32_t gnssSilenceMs=15000;
 bool gpsProbeActive=true, gpsReady=false;
 uint8_t gpsProbeRate=0;
 uint32_t gpsProbeStarted=0;
@@ -747,6 +748,11 @@ void configure() {
 void finishGpsProbe() {
     gpsProbeActive=false;
     gpsReady=true;
+    // The probe consumed a checksum-verified NMEA sentence. Start the
+    // silence timer here even if no bytes arrive after configuration.
+    seen=true;
+    lastByte=millis();
+    if (gnssPort==GnssPort::Usb) usbRecovery=UsbRecovery::Watching;
     if (detectAt6668()) {
         gnssModule=GnssModule::At6668;
         configure();
@@ -771,7 +777,8 @@ void serviceGpsProbe() {
         finishGpsProbe();
         return;
     }
-    if (probeUsb() && consumeProbeNmea(usbGps,usbProbeLine,usbProbeLength)) {
+    if (probeUsb() && usbVbusEnabled && usbGps.connected() &&
+        consumeProbeNmea(usbGps,usbProbeLine,usbProbeLength)) {
         gnssPort=GnssPort::Usb;
         finishGpsProbe();
         return;
@@ -1451,7 +1458,7 @@ void drawReceiverDetails(uint32_t now) {
     label(232,148,"受信状態の詳細",ink,32);
     label(832,156,"タップで閉じる",muted,20);
     constexpr int rowY[]={222,258,294,330,366,402,438,474,510,546};
-    const char *rowTitle[]={"GPS","機種 / 接続","最終UARTデータ",nullptr,nullptr,
+    const char *rowTitle[]={"GPS","機種 / 接続","最終GNSSデータ",nullptr,nullptr,
         "L1S 有効フレーム","MT43 / MT44","破棄フレーム","不正なQZQSM","本文の復号失敗"};
     for (unsigned i=0;i<std::size(rowY);++i)
         if (rowTitle[i]) label(240,rowY[i],rowTitle[i],muted,24);
@@ -2492,6 +2499,19 @@ void serviceUsbRecovery(uint32_t now) {
     }
     if (!usbVbusEnabled || usbRecovery==UsbRecovery::Retried) return;
 
+    const bool silent=gpsReady && gnssPort==GnssPort::Usb &&
+        now-lastByte>=gnssSilenceMs && !usbGps.available();
+    if (silent) {
+        if (M5.Power.setExtOutput(false,m5::ext_USB)) {
+            usbVbusEnabled=false;
+            usbRecovery=UsbRecovery::PowerOff;
+            Serial.println("[qzss] USB GNSS silent; cycling USB-A power");
+        }
+        beginGpsProbe();
+        pending=false;
+        return;
+    }
+
     const bool enumerating=usbGps.deviceCount()>0 && !usbGps.hasConfiguredDevice();
     if (!enumerating) {
         pending=false;
@@ -2686,7 +2706,11 @@ void loop() {
         if (touch.wasPressed()) tapActionPendingRelease=true;
     }
     uint64_t previous=browsing && rx.count?rx.groupKey(selected):0;
-    if (gpsReady && millis()-lastByte>=15000) beginGpsProbe();
+    if (gpsReady && millis()-lastByte>=gnssSilenceMs && !gnssStream().available()) {
+        // Give USB recovery its timed poll before discarding the active port.
+        if (gnssPort!=GnssPort::Usb || usbRecovery==UsbRecovery::Retried)
+            beginGpsProbe();
+    }
     if (gpsProbeActive) serviceGpsProbe();
     Stream &input=gnssStream();
     const auto receiveStart=micros();

@@ -798,7 +798,14 @@ static void in_xfer_cb(usb_transfer_t *transfer)
     }
 
     ESP_LOGD(TAG, "Submitting poll for BULK IN transfer");
-    usb_host_transfer_submit(cdc_dev->data.in_xfer);
+    const esp_err_t err=usb_host_transfer_submit(cdc_dev->data.in_xfer);
+    if (err!=ESP_OK && cdc_dev->notif.cb) {
+        const cdc_acm_host_dev_event_data_t error_event={
+            .type=CDC_ACM_HOST_ERROR,
+            .data.error=(int)err,
+        };
+        cdc_dev->notif.cb(&error_event,cdc_dev->cb_arg);
+    }
 }
 
 static void notif_xfer_cb(usb_transfer_t *transfer)
