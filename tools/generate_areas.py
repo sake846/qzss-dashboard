@@ -132,7 +132,7 @@ with open("src/JmaAreas.h","w",encoding="utf8") as out:
 #pragma once
 #include <cstdint>
 namespace JmaAreas {
-struct Area { uint32_t key, start, end; };
+struct Area { uint32_t key, start, end; int16_t minX, minY, maxX, maxY; };
 inline constexpr int16_t paths[] = {
 """)
     index = []
@@ -144,10 +144,13 @@ inline constexpr int16_t paths[] = {
             assert len(path)<32768 and abs(values).max()<32768
             out.write(str(len(path))+","+",".join(map(str,values)) + ",\n")
             pos += 1 + len(values)
-        index.append((hazard*10000000+code,start,pos))
+        bounds = np.concatenate(paths, axis=0) - np.array([136000,35000])
+        index.append((hazard*10000000+code,start,pos,
+                      int(bounds[:,0].min()),int(bounds[:,1].min()),
+                      int(bounds[:,0].max()),int(bounds[:,1].max())))
     out.write("};\ninline constexpr Area areas[] = {\n")
     for row in index:
-        out.write("{%d,%d,%d},\n"%row)
+        out.write("{%d,%d,%d,%d,%d,%d,%d},\n"%row)
     out.write("};\n}\n")
 
 with open("src/JmaPrefectureBoundaries.h", "w", encoding="utf8") as out:
@@ -156,7 +159,7 @@ with open("src/JmaPrefectureBoundaries.h", "w", encoding="utf8") as out:
 #include <cstdint>
 namespace JmaPrefectureBoundaries {
 struct Point { int16_t x, y; };
-struct Path { uint32_t start, count; };
+struct Path { uint32_t start, count; int16_t minX, minY, maxX, maxY; };
 inline constexpr Point points[] = {
 """)
     paths = []
@@ -168,12 +171,15 @@ inline constexpr Point points[] = {
             continue
         start = len(points)
         points.extend((int(x), int(y)) for x, y in coordinates)
-        paths.append((start, len(coordinates)))
+        minimum = coordinates.min(axis=0)
+        maximum = coordinates.max(axis=0)
+        paths.append((start,len(coordinates),int(minimum[0]),int(minimum[1]),
+                      int(maximum[0]),int(maximum[1])))
     for x, y in points:
         out.write("{%d,%d},\n" % (x, y))
     out.write("};\ninline constexpr Path paths[] = {\n")
-    for start, count in paths:
-        out.write("{%d,%d},\n" % (start, count))
+    for start,count,min_x,min_y,max_x,max_y in paths:
+        out.write("{%d,%d,%d,%d,%d,%d},\n" % (start,count,min_x,min_y,max_x,max_y))
     out.write("};\n}\n")
 print(len(paths), "prefecture border paths,", len(points), "points")
 print(len(index), "areas,",pos*2,"bytes of paths")

@@ -1068,6 +1068,8 @@ void drawMunicipalBoundaries() {
     for (const auto &area:JmaAreas::areas) {
         // Hazard 8 contains the municipal polygons used for volcanic reports.
         if (area.key/10000000!=8) continue;
+        if (area.maxX<cx-halfWidth || area.minX>cx+halfWidth ||
+            area.maxY<cy-halfHeight || area.minY>cy+halfHeight) continue;
         int prevX=0,prevY=0;
         visitAreaPoints(area,[&](int x,int y,bool first) {
             if (!first && std::max(x,prevX)>=cx-halfWidth && std::min(x,prevX)<=cx+halfWidth &&
@@ -1084,7 +1086,13 @@ void drawMunicipalBoundaries() {
 }
 
 void drawPrefectureBoundaries() {
+    const int cx=std::lround((mapLongitude(viewport.lon)-136.0)*1000);
+    const int cy=std::lround((viewport.lat-35.0)*1000);
+    const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
+    const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
     for (const auto &path:JmaPrefectureBoundaries::paths) {
+        if (path.maxX<cx-halfWidth || path.minX>cx+halfWidth ||
+            path.maxY<cy-halfHeight || path.minY>cy+halfHeight) continue;
         int previousX=0,previousY=0;
         for (unsigned i=0;i<path.count;++i) {
             const auto &point=JmaPrefectureBoundaries::points[path.start+i];
