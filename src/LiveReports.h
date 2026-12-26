@@ -53,9 +53,24 @@ class LiveReports : public ReportList {
         default: return 1440;
         }
     }
+    // Compare the yearless UTC fields across New Year, even before GPS sync.
+    static int issueOrder(const Report &a,const Report &b) {
+        using QzssDcr::getBits;
+        int delta=int(getBits(a.frame,21,20))-int(getBits(b.frame,21,20));
+        constexpr int year=12<<16;
+        if (delta>year/2) delta-=year;
+        if (delta< -year/2) delta+=year;
+        return delta;
+    }
+
     static bool replaces(const Report &a,Part x,const Report &b,Part y) {
         using QzssDcr::getBits;
-        if (a.hazard!=b.hazard || a.training!=b.training || x.area!=y.area) return false;
+        if (a.hazard!=b.hazard || a.training!=b.training || a.dcx || b.dcx) return false;
+        const int delta=issueOrder(a,b);
+        // These types can span multiple frames with the same issue time.
+        if (delta && (a.hazard==10 || a.hazard==11 || a.hazard==14))
+            return x.area && delta>0;
+        if (x.area!=y.area) return false;
         auto field=[](const Report &r,unsigned pos,unsigned len){return QzssDcr::getBits(r.frame,pos,len);};
         auto same=[&](unsigned pos,unsigned len){return field(a,pos,len)==field(b,pos,len);};
         bool cleared=false, wasClear=false;
@@ -86,11 +101,6 @@ class LiveReports : public ReportList {
         }
         default: if (info(a)==0 && info(b)==0) return false;
         }
-        // Compare the yearless UTC fields across New Year, even before GPS sync.
-        int delta=int(getBits(a.frame,21,20))-int(getBits(b.frame,21,20));
-        constexpr int year=12<<16;
-        if (delta>year/2) delta-=year;
-        if (delta< -year/2) delta+=year;
         if (delta) return delta>0;
         if (info(a)!=info(b)) return info(a)>info(b);
         return cleared && !wasClear;
