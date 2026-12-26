@@ -84,6 +84,8 @@ pio device monitor --port COMxx --baud 115200
 
 区域データは[気象庁「予報区等GISデータの一覧」](https://www.data.jma.go.jp/developer/gis.html)を加工して作成しました。線の簡略化と小さな島などの省略を含む概略図です。再生成は `python -m pip install --target .pio/gis_lib pyshp numpy shapely` の後に `python tools/generate_areas.py` を実行します。元のZIPファイルは .pio にキャッシュします。
 
+海洋情報の日本の海岸線、都府県の境界、政令指定都市の行政区境は、国土交通省の[国土数値情報 行政区域データ（2025年版）](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)を加工しています。同じ依存ライブラリで `python tools/generate_admin_boundaries.py` を実行すると再生成できます。
+
 背景地図データは [winterwang/japan-map](https://github.com/winterwang/japan-map) の `japan_s8.topojson` を使っています。同リポジトリのREADMEでは、この地図データをパブリックドメインとしています。C++配列の再生成には `node tools/generate_japan_map.js` を実行します。世界の陸地は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）の 50m Land データを加工して利用しています。再生成には `python tools/generate_surrounding_map.py`、続けて `python tools/generate_map_islands.py` を実行します。
 
 本機は試作の受信モニターです。受信漏れや未対応コードがあり得るため、災害時には公的な情報も確認してください。
@@ -156,7 +158,7 @@ pio device monitor --port COMxx --baud 115200
 
 ## 地図の表示範囲
 
-地図の南北の表示範囲が緯度4度以内になると、市町村境界を薄い青灰色で表示します。全国や日本周辺の広域表示では非表示です。通報に合わせて地図を自動調整した場合も、調整後の縮尺で切り替わります。詳細表示では、市町村境界と同じ気象庁データから合成した県境を太く重ねるため、両者の位置が揃います。
+地図の南北の表示範囲が緯度4度以内になると、市町村境界を薄い青灰色で表示します。全国や日本周辺の広域表示では非表示です。通報に合わせて地図を自動調整した場合も、調整後の縮尺で切り替わります。詳細表示では市町村境界と政令指定都市の区境の上に、都府県間の境界を太く重ねます。対象の県境は通報の色で表示します。DCXは対象区域を塗り、行政区域内の代表位置や楕円の中心に同じ色の十字を表示します。
 
 日本以外の陸地は色で示し、海岸線は描画しません。
 

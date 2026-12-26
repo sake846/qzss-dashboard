@@ -128,8 +128,10 @@ uint32_t categoryColor(RegionalDisplay::Category c) {
     return infoBlue;
 }
 
+constexpr uint32_t seismicBlue=0x477dff, seismicYellow=0xffd34d, seismicOrange=0xff8a3d;
+
 uint32_t strongerColor(uint32_t a,uint32_t b) {
-    for (auto color:{warningRed,advisoryGold,infoBlue,clearGreen,muted})
+    for (auto color:{warningRed,seismicOrange,advisoryGold,seismicYellow,infoBlue,seismicBlue,clearGreen,muted})
         if (a==color || b==color) return color;
     return 0;
 }
@@ -142,9 +144,9 @@ uint32_t floodColor(unsigned level) {
 }
 
 uint32_t seismicMapColor(unsigned code) {
-    if (code==1) return 0x477dff; // DCR groups intensities below 4 together.
-    if (code==2) return 0xffd34d; // 4
-    if (code==3 || code==4) return 0xff8a3d; // 5 weak / strong
+    if (code==1) return seismicBlue; // DCR groups intensities below 4 together.
+    if (code==2) return seismicYellow; // 4
+    if (code==3 || code==4) return seismicOrange; // 5 weak / strong
     if (code>=5 && code<=7) return warningRed; // 6 weak or higher
     return infoBlue;
 }
@@ -269,9 +271,13 @@ template<class Visit>
 void visitArea(const JmaAreas::Area &area,Visit visit);
 
 // Even-odd crossings preserve holes in multipart polygons.
+bool crossesRayAt(double lat1,double lon1,double lat2,double lon2,double latitude,double longitude) {
+    return (lat1>latitude)!=(lat2>latitude) &&
+        longitude<lon1+(latitude-lat1)*(lon2-lon1)/(lat2-lat1);
+}
+
 bool crossesRay(double lat1,double lon1,double lat2,double lon2) {
-    return (lat1>gpsLatitude)!=(lat2>gpsLatitude) &&
-        gpsLongitude<lon1+(gpsLatitude-lat1)*(lon2-lon1)/(lat2-lat1);
+    return crossesRayAt(lat1,lon1,lat2,lon2,gpsLatitude,gpsLongitude);
 }
 
 bool localTarget(const Report &r,unsigned code=0) {
@@ -1309,10 +1315,11 @@ void ellipsePoint(const QzssDcx::Ellipse &ellipse,unsigned step,double &latitude
 
 template<class Visit>
 void visitAreaPoints(const JmaAreas::Area &area,Visit visit) {
+    const auto *paths=MapOverlayBuilder::areaPaths(area);
     for (auto i=area.start;i<area.end;) {
-        const int count=JmaAreas::paths[i++];
+        const int count=paths[i++];
         for (int j=0;j<count;++j,i+=2)
-            visit(JmaAreas::paths[i],JmaAreas::paths[i+1],j==0);
+            visit(paths[i],paths[i+1],j==0);
     }
 }
 
@@ -1321,6 +1328,21 @@ void visitArea(const JmaAreas::Area &area,Visit visit) {
     visitAreaPoints(area,[&](int x,int y,bool first) {
         visit(35.0+y*0.001,136.0+x*0.001,first);
     });
+}
+
+bool pointInArea(const JmaAreas::Area &area,double latitude,double longitude) {
+    const double x=(longitude-136.0)*1000.0;
+    const double y=(latitude-35.0)*1000.0;
+    if (x<area.minX || x>area.maxX || y<area.minY || y>area.maxY) return false;
+    bool inside=false;
+    double previousLatitude=0,previousLongitude=0;
+    visitArea(area,[&](double lat,double lon,bool first) {
+        if (!first && crossesRayAt(previousLatitude,previousLongitude,lat,lon,latitude,longitude))
+            inside=!inside;
+        previousLatitude=lat;
+        previousLongitude=lon;
+    });
+    return inside;
 }
 
 void fitReportTargets(const MapOverlay *regionalMap) {
@@ -1501,11 +1523,9 @@ void drawMunicipalBoundaries() {
     const int cy=std::lround((viewport.lat-35.0)*1000);
     const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
     const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
-    for (const auto &area:JmaAreas::areas) {
-        // Hazard 8 contains the municipal polygons used for volcanic reports.
-        if (area.key/10000000!=8) continue;
+    auto drawArea=[&](const JmaAreas::Area &area) {
         if (area.maxX<cx-halfWidth || area.minX>cx+halfWidth ||
-            area.maxY<cy-halfHeight || area.minY>cy+halfHeight) continue;
+            area.maxY<cy-halfHeight || area.minY>cy+halfHeight) return;
         int prevX=0,prevY=0;
         visitAreaPoints(area,[&](int x,int y,bool first) {
             if (!first && std::max(x,prevX)>=cx-halfWidth && std::min(x,prevX)<=cx+halfWidth &&
@@ -1518,64 +1538,64 @@ void drawMunicipalBoundaries() {
             prevX=x;
             prevY=y;
         });
-    }
+    };
+    for (const auto &area:JmaAreas::areas)
+        if (area.key/10000000==8) drawArea(area);
+    for (const auto &ward:AdministrativeWards::areas) drawArea(ward);
 }
 
-void drawPrefectureBoundaries() {
+template<class Color>
+void drawAdministrativeLines(bool showCoast,Color colorFor) {
     const int cx=std::lround((mapLongitude(viewport.lon)-136.0)*1000);
     const int cy=std::lround((viewport.lat-35.0)*1000);
     const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
     const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
     for (const auto &path:JmaPrefectureBoundaries::paths) {
+        if (!path.second && !showCoast) continue;
         if (path.maxX<cx-halfWidth || path.minX>cx+halfWidth ||
             path.maxY<cy-halfHeight || path.minY>cy+halfHeight) continue;
-        int previousX=0,previousY=0;
-        for (unsigned i=0;i<path.count;++i) {
+        if (!path.count) continue;
+        auto previous=JmaPrefectureBoundaries::points[path.start];
+        int previousX,previousY;
+        mapPoint(35.0+previous.y*0.001,136.0+previous.x*0.001,previousX,previousY);
+        for (unsigned i=1;i<path.count;++i) {
             const auto &point=JmaPrefectureBoundaries::points[path.start+i];
             int x,y;
             mapPoint(35.0+point.y*0.001,136.0+point.x*0.001,x,y);
-            if (i) {
-                lcd().drawLine(previousX,previousY,x,y,mapPrefecture);
-                if (std::abs(x-previousX)>=std::abs(y-previousY))
-                    lcd().drawLine(previousX,previousY+1,x,y+1,mapPrefecture);
-                else
-                    lcd().drawLine(previousX+1,previousY,x+1,y,mapPrefecture);
+            if ((x!=previousX || y!=previousY) &&
+                std::max(x,previousX)>=24+mapShiftX && std::min(x,previousX)<708+mapShiftX &&
+                std::max(y,previousY)>=74 && std::min(y,previousY)<696) {
+                const auto color=colorFor(path.first,path.second,
+                    35.0+(point.y+previous.y)*0.0005,136.0+(point.x+previous.x)*0.0005);
+
+                if (color) {
+                    lcd().drawLine(previousX,previousY,x,y,color);
+                    if (std::abs(x-previousX)>=std::abs(y-previousY))
+                        lcd().drawLine(previousX,previousY+1,x,y+1,color);
+                    else
+                        lcd().drawLine(previousX+1,previousY,x+1,y,color);
+                }
             }
+            previous=point;
             previousX=x;
             previousY=y;
         }
     }
 }
 
-void drawJapanCoastline() {
-    for (const auto &arc:JapanMapData::coastlineArcs) {
-        int previousX=0,previousY=0;
-        for (unsigned i=0;i<arc.count;++i) {
-            const auto &point=JapanMapData::coastlinePoints[arc.start+i];
-            int x,y;
-            mapPoint(point.lat,point.lon,x,y);
-            if (i) {
-                lcd().drawLine(previousX,previousY,x,y,mapCoastline);
-                if (std::abs(x-previousX)>=std::abs(y-previousY))
-                    lcd().drawLine(previousX,previousY+1,x,y+1,mapCoastline);
-                else
-                    lcd().drawLine(previousX+1,previousY,x+1,y,mapCoastline);
-            }
-            previousX=x;
-            previousY=y;
-        }
-    }
-}
-
-void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
-    int x,y;
-    mapPoint(latitude,longitude,x,y);
+void drawMarkerAt(int x,int y,uint32_t color,bool cross) {
     lcd().fillCircle(x,y,7,color);
     lcd().drawCircle(x,y,12,color);
     if (cross) {
         lcd().drawFastHLine(x-17,y,35,color);
         lcd().drawFastVLine(x,y-17,35,color);
     }
+}
+
+void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
+    int x,y;
+    mapPoint(latitude,longitude,x,y);
+    drawMarkerAt(x,y,color,cross);
 }
 
 struct RegionalMapColors {
@@ -1671,7 +1691,7 @@ void drawJapanMap() {
     }
     for (unsigned p=0;p<47;++p) {
         const unsigned intensity=combined.seismicIntensityByPrefecture[p+1];
-        if (intensity) prefectureColors[p]=subdued?muted:seismicMapColor(intensity);
+        if (intensity) prefectureColors[p]=strongerColor(prefectureColors[p],subdued?muted:seismicMapColor(intensity));
     }
     uint64_t reportedPrefectures=combined.prefectures;
     for (unsigned p=0;p<47;++p)
@@ -1715,14 +1735,22 @@ void drawJapanMap() {
         }
         return {stroke,stroke};
     };
-    if (combined.prefectures || !combined.details.empty()) {
+    struct TargetPin { int x=0,y=0,width=0; uint32_t color=0; };
+    const bool dcx=!category && view().count && view().groupMember(selected,0).dcx;
+    TargetPin prefecturePins[47]{};
+    std::vector<TargetPin> detailPins;
+    if (combined.prefectures || !combined.details.empty() || !combined.ellipses.empty()) {
         static MapShade shade;
-        auto paint=[&](uint32_t base,uint32_t stroke) {
+        auto paint=[&](uint32_t base,uint32_t stroke,TargetPin *pin=nullptr) {
             // Blend 20% of the outline color into the underlying land or sea.
             uint32_t tint=0;
             for (int shift:{0,8,16})
                 tint|=((4*((base>>shift)&255)+((stroke>>shift)&255))/5)<<shift;
-            shade.paint([&](int x,int y,int width){ lcd().drawFastHLine(x+mapShiftX,y,width,tint); });
+            shade.paint([&](int x,int y,int width) {
+                lcd().drawFastHLine(x+mapShiftX,y,width,tint);
+                if (pin && width>pin->width)
+                    *pin={x+width/2+mapShiftX,y,width,stroke};
+            });
         };
         for (const auto &ring:JapanMapData::rings) {
             if (!(combined.prefectures & (uint64_t{1}<<(ring.prefecture-1))) || ring.count<3) continue;
@@ -1735,7 +1763,9 @@ void drawJapanMap() {
                 if (i) shade.edge(px,py,x,y);
                 px=x; py=y;
             }
-            paint(mapLand,prefectureFill(ring.prefecture-1));
+            const unsigned p=ring.prefecture-1;
+            paint(mapLand,prefectureFill(p),dcx?&prefecturePins[p]:nullptr);
+            if (dcx && prefecturePins[p].width) prefecturePins[p].color=prefectureStroke(p);
         }
         for (auto area:combined.details) {
             const auto hazard=area->key/10000000;
@@ -1749,23 +1779,31 @@ void drawJapanMap() {
                 if (!first) shade.edge(px,py,x,y);
                 px=x; py=y;
             });
-            paint(hazard==14?mapSea:mapLand,colors.fill);
+            TargetPin pin;
+            paint(hazard==14?mapSea:mapLand,colors.fill,dcx?&pin:nullptr);
+            if (pin.width) {
+                pin.color=colors.stroke;
+                detailPins.push_back(pin);
+            }
+        }
+        for (unsigned i=0;i<view().groupSize(selected);++i) {
+            const auto &report=view().groupMember(selected,i);
+            for (const auto &ellipse:report.map.ellipses) {
+                int px=0,py=0;
+                for (unsigned step=0;step<=48;++step) {
+                    double latitude,longitude;
+                    ellipsePoint(ellipse,step,latitude,longitude);
+                    int x,y;
+                    mapPoint(latitude,longitude,x,y);
+                    x-=mapShiftX;
+                    if (step) shade.edge(px,py,x,y);
+                    px=x; py=y;
+                }
+                paint(mapSea,reportColor(report));
+            }
         }
     }
     drawMunicipalBoundaries();
-    if (viewport.height<=4.0) drawPrefectureBoundaries();
-    else if (view().count) for (const auto &ring : JapanMapData::rings) {
-        if (ring.count<2 || !(reportedPrefectures&(uint64_t{1}<<(ring.prefecture-1)))) continue;
-        for (unsigned i=1; i<ring.count; ++i) {
-            const auto &a=JapanMapData::points[ring.start+i-1];
-            const auto &b=JapanMapData::points[ring.start+i];
-            int x1,y1,x2,y2;
-            mapPoint(a.lat,a.lon,x1,y1);
-            mapPoint(b.lat,b.lon,x2,y2);
-            const bool selectedRegion=overlay && (overlay->prefectures&(uint64_t{1}<<(ring.prefecture-1)));
-            lcd().drawLine(x1,y1,x2,y2,selectedRegion?prefectureStroke(ring.prefecture-1):mapPrefecture);
-        }
-    }
     drawFloodRiverLines();
     for (auto area:combined.details) {
         const auto stroke=detailColorsFor(area).stroke;
@@ -1794,15 +1832,43 @@ void drawJapanMap() {
                 if (step) lcd().drawLine(previousX,previousY,x,y,reportColor(report));
                 previousX=x; previousY=y;
             }
+            if (insideJapanMap(ellipse.latitude,ellipse.longitude))
+                drawMarker(ellipse.latitude,ellipse.longitude,reportColor(report),true);
         }
     }
-    if (sea) drawJapanCoastline();
+    const bool detailed=viewport.height<=4.0;
+    if (sea || detailed || reportedPrefectures || !combined.details.empty()) {
+        drawAdministrativeLines(sea,[&](unsigned first,unsigned second,double lat,double lon) {
+            const bool coast=second==0;
+            uint32_t color=0;
+            if (!coast) {
+                for (unsigned p:{first-1,second-1})
+                    if (reportedPrefectures&(uint64_t{1}<<p))
+                        color=strongerColor(color,prefectureStroke(p));
+            }
+            if (color==warningRed) return color;
+            for (const auto *area:combined.details) {
+                const auto hazard=area->key/10000000;
+                if (hazard==5 || (hazard==14)!=coast) continue;
+                if (!pointInArea(*area,lat,lon) && !pointInArea(*area,lat+0.003,lon) &&
+                    !pointInArea(*area,lat-0.003,lon) && !pointInArea(*area,lat,lon+0.003) &&
+                    !pointInArea(*area,lat,lon-0.003)) continue;
+                color=strongerColor(color,detailColorsFor(area).stroke);
+                if (color==warningRed) break;
+            }
+            return color?color:(coast?mapCoastline:detailed?mapPrefecture:0u);
+        });
+    }
+    for (const auto &pin:prefecturePins)
+        if (pin.width) drawMarkerAt(pin.x,pin.y,pin.color,true);
+    for (const auto &pin:detailPins)
+        drawMarkerAt(pin.x,pin.y,pin.color,true);
     if (gpsFix && insideJapanMap(gpsLatitude,gpsLongitude)) drawMarker(gpsLatitude,gpsLongitude,green,true);
     const unsigned coordinateCount=!category && view().count?view().groupCoordinateCount(selected):0;
     const bool hasCoordinate=coordinateCount!=0;
     for (unsigned i=0;hasCoordinate && i<view().groupSize(selected);++i) {
         const auto &entry=view().groupMember(selected,i).map;
-        if (entry.hasCoordinate && insideJapanMap(entry.latitude,entry.longitude))
+        if (entry.hasCoordinate && entry.ellipses.empty() && insideJapanMap(entry.latitude,entry.longitude))
             drawMarker(entry.latitude,entry.longitude,reportColor(view().groupMember(selected,i)),false);
     }
 

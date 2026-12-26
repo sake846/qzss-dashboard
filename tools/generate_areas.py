@@ -11,7 +11,7 @@ cache.mkdir(exist_ok=True)
 sys.path.insert(0, str(cache / "gis_lib"))
 import numpy as np
 import shapefile
-from shapely import LineString, snap, union_all
+from shapely import LineString
 
 sources = {
     "20190125_AreaForecastLocalEEW": 1,
@@ -23,7 +23,6 @@ sources = {
     "20190125_AreaMarineAJ": 14,
 }
 areas = {}
-prefecture_boundary_lines = {}
 for name, hazard in sources.items():
     path = cache / (name + ".zip")
     if not path.exists():
@@ -43,8 +42,6 @@ for name, hazard in sources.items():
         if not record[0].isdigit():
             continue
         code = int(record[0])
-        if hazard == 8:
-            prefecture = int(record[0][:2])
         if hazard == 1:
             code = eew.index(code) + (1 if code < 9900 else 57)
         if "1saibun" in name and code not in (130010,130020,130030,130040):
@@ -70,40 +67,7 @@ for name, hazard in sources.items():
         if not paths:
             paths = [np.rint(xy[:1]*1000).astype(int)]
         areas.setdefault((hazard,code),[]).extend(paths)
-        if hazard == 8:
-            prefecture_boundary_lines.setdefault(prefecture,[]).extend(
-                LineString(path.astype(float)/1000.0) for path in paths
-            )
     print(name, len(records), flush=True)
-
-# Derive prefecture borders from the exact simplified, rounded municipality
-# outlines stored above. Shared border segments therefore match pixel-for-pixel.
-prefectures = sorted(prefecture_boundary_lines)
-prefecture_edges = [union_all(prefecture_boundary_lines[prefecture]) for prefecture in prefectures]
-prefecture_paths = []
-
-def collect_prefecture_paths(geometry):
-    if geometry.is_empty:
-        return
-    if geometry.geom_type in ("LineString", "LinearRing"):
-        line = geometry.simplify(0.001, preserve_topology=False)
-        if line.geom_type == "LineString" and len(line.coords) >= 2 and line.length > 0:
-            prefecture_paths.append(line)
-    elif hasattr(geometry, "geoms"):
-        for part in geometry.geoms:
-            collect_prefecture_paths(part)
-
-for i, first in enumerate(prefecture_edges):
-    first_bounds = first.bounds
-    for second in prefecture_edges[i + 1:]:
-        second_bounds = second.bounds
-        if (first_bounds[0] > second_bounds[2] or second_bounds[0] > first_bounds[2] or
-                first_bounds[1] > second_bounds[3] or second_bounds[1] > first_bounds[3]):
-            continue
-        # Neighboring municipality outlines can differ slightly after rounding.
-        # Snap one prefecture's linework to the other's before intersecting so
-        # short shared border pieces are retained instead of leaving visible gaps.
-        collect_prefecture_paths(snap(first,second,0.003).intersection(second))
 
 # Additional DCR codes that designate a union of several JMA areas.
 for code, children in {
@@ -153,33 +117,4 @@ inline constexpr int16_t paths[] = {
         out.write("{%d,%d,%d,%d,%d,%d,%d},\n"%row)
     out.write("};\n}\n")
 
-with open("src/JmaPrefectureBoundaries.h", "w", encoding="utf8") as out:
-    out.write("""// Shared prefecture borders derived from JMA municipality polygons.
-#pragma once
-#include <cstdint>
-namespace JmaPrefectureBoundaries {
-struct Point { int16_t x, y; };
-struct Path { uint32_t start, count; int16_t minX, minY, maxX, maxY; };
-inline constexpr Point points[] = {
-""")
-    paths = []
-    points = []
-    for line in prefecture_paths:
-        coordinates = np.rint(np.asarray(line.coords) * 1000).astype(int)
-        coordinates -= np.array([136000, 35000])
-        if len(coordinates) < 2:
-            continue
-        start = len(points)
-        points.extend((int(x), int(y)) for x, y in coordinates)
-        minimum = coordinates.min(axis=0)
-        maximum = coordinates.max(axis=0)
-        paths.append((start,len(coordinates),int(minimum[0]),int(minimum[1]),
-                      int(maximum[0]),int(maximum[1])))
-    for x, y in points:
-        out.write("{%d,%d},\n" % (x, y))
-    out.write("};\ninline constexpr Path paths[] = {\n")
-    for start,count,min_x,min_y,max_x,max_y in paths:
-        out.write("{%d,%d,%d,%d,%d,%d},\n" % (start,count,min_x,min_y,max_x,max_y))
-    out.write("};\n}\n")
-print(len(paths), "prefecture border paths,", len(points), "points")
 print(len(index), "areas,",pos*2,"bytes of paths")

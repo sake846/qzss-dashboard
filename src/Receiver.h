@@ -12,7 +12,9 @@
 #include <vector>
 #include <algorithm>
 #include <iterator>
+#include <span>
 #include "JmaAreas.h"
+#include "AdministrativeWards.h"
 
 struct MapOverlay {
     uint64_t prefectures = 0;
@@ -30,15 +32,22 @@ struct MapOverlay {
 namespace MapOverlayBuilder {
 using Code = QzssDcrCodeTables::Id;
 
+inline const int16_t *areaPaths(const JmaAreas::Area &area) {
+    return area.key/10000000==15?AdministrativeWards::paths:JmaAreas::paths;
+}
+
 inline bool addDetail(MapOverlay &overlay,unsigned hazard,unsigned code) {
     const uint32_t key=hazard*10000000u+code;
-    const auto *end=std::end(JmaAreas::areas);
-    const auto *area=std::lower_bound(std::begin(JmaAreas::areas),end,key,
+    const std::span<const JmaAreas::Area> areas=hazard==15?
+        std::span<const JmaAreas::Area>(AdministrativeWards::areas):
+        std::span<const JmaAreas::Area>(JmaAreas::areas);
+    const auto area=std::lower_bound(areas.begin(),areas.end(),key,
         [](const auto &item,uint32_t value){return item.key<value;});
-    if (area==end || area->key!=key) return false;
-    auto &v=overlay.details;
-    if (std::find(v.begin(),v.end(),area)==v.end()) {
-        v.push_back(area);
+    if (area==areas.end() || area->key!=key) return false;
+    auto &details=overlay.details;
+    const auto *entry=&*area;
+    if (std::find(details.begin(),details.end(),entry)==details.end()) {
+        details.push_back(entry);
         ++overlay.regionCount;
     }
     return true;
@@ -271,16 +280,20 @@ inline MapOverlay decode(const uint8_t *frame, uint8_t hazard) {
 inline MapOverlay decodeDcx(const QzssDcx::Message &message) {
     MapOverlay overlay;
     using QzssDcrCodeTables::Id;
+    auto addMunicipality=[&](unsigned code) {
+        if (!addDetail(overlay,15,code*100u))
+            addRegionCode(overlay,Id::LocalGovernment,code*100u);
+    };
     if (message.targetLayoutSupported && message.jAlert && message.townList) {
         for (unsigned i=0;i<message.townCount;++i)
-            addRegionCode(overlay,Id::LocalGovernment,uint64_t(message.towns[i])*100ULL);
+            addMunicipality(message.towns[i]);
     } else if (message.targetLayoutSupported && message.jAlert) {
         for (unsigned i=0;i<47;++i) if (message.prefectures&(uint64_t{1}<<i)) {
             addPrefecture(overlay,i+1);
             ++overlay.regionCount;
         }
     } else if (message.targetLayoutSupported && message.municipality) {
-        addRegionCode(overlay,Id::LocalGovernment,uint64_t(message.municipality)*100ULL);
+        addMunicipality(message.municipality);
     }
     for (const auto &ellipse:message.ellipse) if (ellipse.present) {
         overlay.ellipses.push_back(ellipse);
