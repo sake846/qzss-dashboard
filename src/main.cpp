@@ -805,6 +805,70 @@ void refreshLive(bool focusNew) {
     }
 }
 
+void drawReceiverStatus(uint32_t now,bool force) {
+    static int previousGps=-1,previousL1s=-1;
+    const bool live=seen && now-lastByte<3500;
+    const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
+    const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
+    auto metric=[](int clearX,int clearWidth,int dotX,const char *text,uint32_t color) {
+        lcd().fillRect(clearX,12,clearWidth,40,panel);
+        lcd().fillCircle(dotX,32,4,color);
+        label(dotX+11,22,text,color,20);
+    };
+    if (force || previousGps!=static_cast<int>(gpsFix)) {
+        metric(282,140,292,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
+        if (!force) previousGps=static_cast<int>(gpsFix);
+    }
+    if (force || previousL1s!=static_cast<int>(l1s)) {
+        metric(422,150,432,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
+        if (!force) previousL1s=static_cast<int>(l1s);
+    }
+}
+
+void drawStatusClock(bool force) {
+    static char previous[16]{};
+    char value[16]{};
+    time_t t=time(nullptr);
+    if (synced) strftime(value,sizeof value,"%H:%M:%S",localtime(&t));
+    else strlcpy(value,"時刻待機",sizeof value);
+    if (!force && !strcmp(value,previous)) return;
+    lcd().fillRect(626,12,126,40,panel);
+    centered(626,22,126,value,ink,20);
+    if (!force) strlcpy(previous,value,sizeof previous);
+}
+
+void drawBatteryStatus(bool force) {
+    static bool previousShown=false,previousCharging=false;
+    static int previousLevel=-1;
+    const auto batteryPresence=M5.Power.getBatteryPresence();
+    // M5Tab5 reports battery voltage but its M5Unified battery-presence API is
+    // unsupported. Its 2-cell pack stays above 6 V during normal operation.
+    const bool connected=batteryPresence==decltype(batteryPresence)::present ||
+        (batteryPresence==decltype(batteryPresence)::unsupported && M5.Power.getBatteryVoltage()>5500);
+    const int level=connected?static_cast<int>(std::clamp<std::int32_t>(M5.Power.getBatteryLevel(),0,100)):-1;
+    const bool charging=connected && M5.Power.isCharging();
+    if (!force && previousShown==connected && previousLevel==level && previousCharging==charging) return;
+    constexpr int batteryX=820,batteryY=24;
+    lcd().fillRect(812,12,42,40,panel);
+    if (connected) {
+        const uint32_t color=charging?green:(level<=20?amber:muted);
+        lcd().drawRoundRect(batteryX,batteryY,21,16,3,color);
+        lcd().fillRoundRect(batteryX+21,batteryY+5,3,6,2,color);
+        const int fillWidth=level*15/100;
+        if (fillWidth) lcd().fillRoundRect(batteryX+3,batteryY+3,fillWidth,10,2,color);
+        if (charging) {
+            lcd().drawLine(batteryX+12,batteryY+3,batteryX+8,batteryY+9,amber);
+            lcd().drawLine(batteryX+8,batteryY+9,batteryX+12,batteryY+9,amber);
+            lcd().drawLine(batteryX+12,batteryY+9,batteryX+9,batteryY+13,amber);
+        }
+    }
+    if (!force) {
+        previousShown=connected;
+        previousLevel=level;
+        previousCharging=charging;
+    }
+}
+
 void statusBar(uint32_t now) {
     if (demo) {
         lcd().fillRoundRect(16,8,1028,48,10,amber);
@@ -816,57 +880,16 @@ void statusBar(uint32_t now) {
         centered(1168,22,96,"設定",ink,20);
         return;
     }
-    const bool live=seen && now-lastByte<3500;
-    const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
-    const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
-    char s[64];
     lcd().fillRoundRect(16,14,34,34,8,green);
     for (int i=0;i<4;++i) lcd().fillRoundRect(22+i*6,34-i*4,4,7+i*4,1,bg);
     label(60,20,"みちびき 災危通報",ink,24);
 
-    lcd().fillRoundRect(278,12,770,40,10,panel);
-    auto metric=[](int x,const char *text,uint32_t color) {
-        lcd().fillCircle(x,32,4,color);
-        label(x+11,22,text,color,20);
-    };
-    metric(292,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
-    metric(420,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
-    if (rx.sv) snprintf(s,sizeof s,"J%02u",rx.sv);
-    else snprintf(s,sizeof s,"衛星 --");
-    metric(548,s,l1s?ink:muted);
-    snprintf(s,sizeof s,"43:%u 44:%u",rx.mt43,rx.mt44);
-    metric(622,s,(rx.mt43||rx.mt44)?ink:muted);
-    if (!rx.mt43 && !rx.mt44) snprintf(s,sizeof s,"未受信");
-    else {
-        const uint32_t last=rx.mt44 && (!rx.mt43 || now-rx.lastMt44<now-rx.lastMt43)?rx.lastMt44:rx.lastMt43;
-        const unsigned seconds=(now-last)/1000;
-        if (seconds<60) snprintf(s,sizeof s,"%u秒前",seconds);
-        else if (seconds<3600) snprintf(s,sizeof s,"%u分前",seconds/60);
-        else snprintf(s,sizeof s,"%u時間前",seconds/3600);
-    }
-    metric(758,s,(rx.mt43||rx.mt44) && now-(rx.mt44 && (!rx.mt43 || now-rx.lastMt44<now-rx.lastMt43)?rx.lastMt44:rx.lastMt43)<30000?green:muted);
-    label(846,22,"詳細 ›",infoBlue,20);
-
-    time_t t=time(nullptr);
-    if (synced) strftime(s,sizeof s,"%H:%M:%S",localtime(&t));
-    lcd().drawFastVLine(907,20,24,rule);
-    centered(912,22,96,synced?s:"時刻待機",ink,20);
-    const auto batteryPresence=M5.Power.getBatteryPresence();
-    if (batteryPresence==decltype(batteryPresence)::present) {
-        const int batteryLevel=M5.Power.getBatteryLevel();
-        const bool charging=M5.Power.isCharging();
-        constexpr int batteryX=1015,batteryY=24;
-        const uint32_t batteryColor=charging?green:(batteryLevel<=20?amber:muted);
-        lcd().drawRoundRect(batteryX,batteryY,21,16,3,batteryColor);
-        lcd().fillRoundRect(batteryX+21,batteryY+5,3,6,2,batteryColor);
-        const int fillWidth=std::clamp(batteryLevel,0,100)*15/100;
-        if (fillWidth) lcd().fillRoundRect(batteryX+3,batteryY+3,fillWidth,10,2,batteryColor);
-        if (charging) {
-            lcd().drawLine(batteryX+12,batteryY+3,batteryX+8,batteryY+9,amber);
-            lcd().drawLine(batteryX+8,batteryY+9,batteryX+12,batteryY+9,amber);
-            lcd().drawLine(batteryX+12,batteryY+9,batteryX+9,batteryY+13,amber);
-        }
-    }
+    lcd().fillRoundRect(278,12,638,40,10,panel);
+    drawReceiverStatus(now,true);
+    lcd().fillRoundRect(930,8,116,48,10,buttonBg);
+    centered(930,22,116,"受信詳細",infoBlue,18);
+    drawStatusClock(true);
+    drawBatteryStatus(true);
 
     lcd().fillRoundRect(1058,8,98,48,10,browsing?amber:buttonBg);
     centered(1058,22,98,browsing?"現在へ":"受信履歴",browsing?bg:green,20);
@@ -1890,7 +1913,7 @@ void loop() {
                 }
             }
             markDirty();
-        } else if (touch.y<62 && touch.x>=278 && touch.x<902) {
+        } else if (touch.y<62 && touch.x>=930 && touch.x<1046) {
             receiverDetails=true;
             markDirty(renderDetails);
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
@@ -1947,7 +1970,7 @@ void loop() {
         }
         if (moved) {
             mapFrameDirty=true;
-            if (!settingsMode) markDirty(renderStatus|renderMap);
+            if (!settingsMode) markDirty(renderMap);
         }
     }
     uint32_t now=millis();
@@ -2002,10 +2025,12 @@ void loop() {
         dirtyRegions=0;
         lastDraw=now;
     } else if (!settingsMode && now-lastDraw>=1000) {
-        // Keep the clock and receiver status current without redrawing the expensive map.
+        // Update only changing status elements to avoid repainting the whole header each second.
         auto *destination=surface;
         surface=&M5.Display;
-        statusBar(now);
+        drawReceiverStatus(now,false);
+        drawStatusClock(false);
+        drawBatteryStatus(false);
         if (receiverDetails) drawReceiverDetailsValues(now);
         surface=destination;
         lastDraw=now;
