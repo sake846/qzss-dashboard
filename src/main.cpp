@@ -95,15 +95,24 @@ struct TextLine {
     bool region=false;
     bool paragraphStart=false;
 };
-std::vector<RegionalDisplay::Warning> warnings;
-std::vector<TextLine> lines;
-std::string issue;
 struct ReportSection {
     size_t start;
     std::string title,stamp;
     uint32_t color;
 };
-std::vector<ReportSection> sections;
+struct ReportLayout {
+    std::vector<TextLine> lines;
+    std::vector<ReportSection> sections;
+    std::vector<RegionalDisplay::Warning> warnings;
+    std::string issue;
+};
+ReportLayout selectedLayout;
+auto &lines=selectedLayout.lines;
+auto &sections=selectedLayout.sections;
+auto &warnings=selectedLayout.warnings;
+auto &issue=selectedLayout.issue;
+std::vector<unsigned> reportPageOffsets;
+const ReportList *pageCountSource=nullptr;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
 constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
@@ -792,8 +801,8 @@ RegionalDisplay::Category currentCategory() {
     return first<lines.size()?lines[first].category:RegionalDisplay::Category{};
 }
 
-void finishPage() {
-    while (lines.size()%pageRows()) lines.push_back({"",false});
+void finishPage(std::vector<TextLine> &lines,unsigned rowsPerPage) {
+    while (lines.size()%rowsPerPage) lines.push_back({"",false});
 }
 
 constexpr int marineColumnWidth=228;
@@ -813,11 +822,14 @@ unsigned regionCount(RegionalDisplay::Category category) {
     return regions.size();
 }
 
-void appendRegionalLines(bool subdued,unsigned hazard) {
+void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,unsigned hazard) {
+    auto &lines=layout.lines;
+    auto &warnings=layout.warnings;
+    const auto &issue=layout.issue;
     using Table=QzssDcrCodeTables::Id;
     RegionalDisplay::order(warnings);
     const bool mixedTimes=std::any_of(warnings.begin(),warnings.end(),
-        [](const auto &w){return w.header!=issue;});
+        [&issue](const auto &w){return w.header!=issue;});
     const bool weather=hazard==10;
     lcd().setFont(&fonts::lgfxJapanGothic_24);
     std::vector<unsigned> groups;
@@ -827,7 +839,7 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
             groups.push_back(regionalGroupKey(w.category));
     }
     for (const auto group:groups) {
-        if (lines.size()%pageRows()) finishPage();
+        if (lines.size()%rowsPerPage) finishPage(lines,rowsPerPage);
         RegionalDisplay::Category prev{};
         bool twoColumns=false,canPair=false;
         for (const auto &w:warnings) {
@@ -855,9 +867,9 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
                 lines.push_back({heading,true,color,w.header,w.category});
                 prev=w.category;
             };
-            if (prev!=w.category && lines.size()%pageRows() && pageRows()-lines.size()%pageRows()<2)
-                finishPage();
-            if (prev!=w.category || lines.size()%pageRows()==0) addHeading();
+            if (prev!=w.category && lines.size()%rowsPerPage && rowsPerPage-lines.size()%rowsPerPage<2)
+                finishPage(lines,rowsPerPage);
+            if (prev!=w.category || lines.size()%rowsPerPage==0) addHeading();
             std::string stamp;
             if (mixedTimes) {
                 const auto end=w.header.find("】 ");
@@ -870,13 +882,13 @@ void appendRegionalLines(bool subdued,unsigned hazard) {
                 return lcd().textWidth(value.c_str());
             },width,width,1);
             for (unsigned i=0;i<fragments.size();++i) {
-                if (lines.size()%pageRows()==0) addHeading();
+                if (lines.size()%rowsPerPage==0) addHeading();
                 lines.push_back({fragments[i].cells[0],false,color,stamp});
                 lines.back().continuation=i!=0;
                 lines.back().region=true;
             }
         }
-        if (lines.size()%pageRows()) finishPage();
+        if (lines.size()%rowsPerPage) finishPage(lines,rowsPerPage);
     }
     lcd().setFont(&fonts::lgfxJapanGothic_24);
 }
@@ -891,35 +903,36 @@ bool isNankaiGroup(unsigned index) {
     return members>0;
 }
 
-void selectReport(unsigned index) {
-    lastTurn=millis();
-    selected=index;
-    page=0;
-    mapFrameDirty=true;
+unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &layout) {
+    auto &lines=layout.lines;
+    auto &sections=layout.sections;
+    auto &warnings=layout.warnings;
+    auto &issue=layout.issue;
     lines.clear();
     sections.clear();
     warnings.clear();
     issue.clear();
-    markDirty();
-    if (!view().count) return;
-    const bool fullWidth=isNankaiGroup(index);
+    if (members.empty()) return 0;
+    const bool fullWidth=std::all_of(members.begin(),members.end(),[](const auto *r) {
+        return !r->dcx && r->hazard==4;
+    });
+    const unsigned rowsPerPage=fullWidth?13:rows;
     lcd().setFont(fullWidth?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
     const int maxLineWidth=fullWidth?1202:488;
-    const unsigned members=view().groupSize(index);
-    for (unsigned i=0;i<members;++i) {
-        const auto &r=view().groupMember(index,i);
+    for (const auto *item:members) {
+        const auto &r=*item;
         if (!r.dcx && (r.hazard==14 || r.hazard==10)) RegionalDisplay::collect(warnings,r);
     }
     uint16_t shown=0;
-    for (unsigned member=0;member<members;++member) {
-        const auto &report=view().groupMember(index,member);
+    for (unsigned member=0;member<members.size();++member) {
+        const auto &report=*members[member];
         std::string_view body=report.text;
         if (!report.dcx && (report.hazard==14 || report.hazard==10) &&
             std::any_of(warnings.begin(),warnings.end(),[&](const auto &w){return w.category.hazard==report.hazard;})) {
             if (!member) issue=body.substr(0,body.find('\n'));
             if (!(shown & (1u<<report.hazard))) {
-                appendRegionalLines(useTrainingColors(report),report.hazard);
-                finishPage();
+                appendRegionalLines(layout,rowsPerPage,useTrainingColors(report),report.hazard);
+                finishPage(lines,rowsPerPage);
             }
             shown|=1u<<report.hazard;
             continue;
@@ -993,8 +1006,8 @@ void selectReport(unsigned index) {
                         const auto headingRows=layoutRegionNames(name,[](const std::string &value) {
                             return lcd().textWidth(value.c_str());
                         },488,488,1);
-                        if (lines.size()%pageRows() && lines.size()%pageRows()+headingRows.size()+1>pageRows())
-                            finishPage();
+                        if (lines.size()%rowsPerPage && lines.size()%rowsPerPage+headingRows.size()+1>rowsPerPage)
+                            finishPage(lines,rowsPerPage);
                         for (const auto &row:headingRows) {
                             lines.push_back({row.cells[0],true,groupColor});
                             lines.back().continuation=row.continuation;
@@ -1004,7 +1017,7 @@ void selectReport(unsigned index) {
                     };
                     addHeading(false);
                     for (const auto &region:regionRows) {
-                        if (lines.size()%pageRows()==0) addHeading(true);
+                        if (lines.size()%rowsPerPage==0) addHeading(true);
                         lines.push_back({region.cells[0],false});
                         lines.back().right=region.cells[1];
                         lines.back().third=region.cells[2];
@@ -1065,6 +1078,47 @@ void selectReport(unsigned index) {
         flush();
     }
     if (lines.empty()) lines.push_back({"",false});
+    return unsigned((lines.size()+rowsPerPage-1)/rowsPerPage);
+}
+
+void selectReport(unsigned index) {
+    lastTurn=millis();
+    selected=index;
+    page=0;
+    mapFrameDirty=true;
+    const auto &reports=view();
+    if (pageCountSource!=&reports) {
+        // Group in the same order as ReportList, and run the real text layout
+        // so wrapping and continuation headings count toward the total.
+        std::vector<uint64_t> keys;
+        std::vector<std::vector<const Report *>> groups;
+        for (unsigned i=0;i<reports.count;++i) {
+            const auto &report=reports.at(i);
+            auto found=std::find(keys.begin(),keys.end(),report.groupKey);
+            const auto group=found-keys.begin();
+            if (found==keys.end()) {
+                keys.push_back(report.groupKey);
+                groups.emplace_back();
+            }
+            groups[group].push_back(&report);
+        }
+        reportPageOffsets.assign(1,0);
+        ReportLayout scratch;
+        for (unsigned i=0;i<groups.size();++i) {
+            const unsigned pages=layoutReport(groups[i],i==selected?selectedLayout:scratch);
+            reportPageOffsets.push_back(reportPageOffsets.back()+pages);
+        }
+        if (selected>=groups.size()) layoutReport({},selectedLayout);
+        pageCountSource=&reports;
+    } else {
+        std::vector<const Report *> members;
+        if (reports.count) {
+            const auto key=reports.groupKey(selected);
+            for (unsigned i=0;i<reports.count;++i)
+                if (reports.at(i).groupKey==key) members.push_back(&reports.at(i));
+        }
+        layoutReport(members,selectedLayout);
+    }
     markDirty();
 }
 
@@ -1072,6 +1126,7 @@ void refreshLive(bool focusNew) {
     uint64_t key=visible.count && !browsing && !demo?visible.groupKey(selected):0;
     const unsigned oldPage=page;
     const uint32_t oldTurn=lastTurn;
+    if (pageCountSource==&visible) pageCountSource=nullptr;
     visible=live;
     visible.setDisplayMask(displayMask);
     if (demo) {
@@ -2121,15 +2176,15 @@ void drawReport() {
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (demo)
-            snprintf(s,sizeof s,"デモ %u/%u   MT43 %u / MT44 %u   CRC OK",selected+1,groups,
-                     demoReports.mt43Frames,demoReports.mt44Frames);
+            snprintf(s,sizeof s,"MT43:%u MT44:%u CRC OK",demoReports.mt43Frames,demoReports.mt44Frames);
         else if (browsing)
-            snprintf(s,sizeof s,"履歴 %u/%u  J%02u  %s (%u回)",
-                     selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
+            snprintf(s,sizeof s,"J%02u  受信 %s (%u回)",r.sv,stamp,rx.groupRepeats(selected));
         else
-            snprintf(s,sizeof s,"種別 %u/%u  J%02u  受信 %s",selected+1,groups,r.sv,stamp);
-        label(px+16,668,s,muted,20);
-        snprintf(s,sizeof s,"%u/%u ページ",page+1,unsigned((lines.size()+displayRows-1)/displayRows));
+            snprintf(s,sizeof s,"J%02u  受信 %s",r.sv,stamp);
+        label(px+16,668,s,muted,demo?14:20);
+        const unsigned currentPage=reportPageOffsets[selected]+page+1;
+        const unsigned totalPages=reportPageOffsets.back();
+        snprintf(s,sizeof s,"%u/%u ページ",currentPage,totalPages);
         centered(px+pw-144,668,130,s,infoBlue,20);
     }
 }
@@ -2312,7 +2367,10 @@ void loop() {
             markDirty(renderDetails);
         } else if (settingsMode) {
             if (touch.y>=12 && touch.y<70 && touch.x>=190 && touch.x<360) {
-                if (!demo) demoReports.load();
+                if (!demo) {
+                    if (pageCountSource==&demoReports) pageCountSource=nullptr;
+                    demoReports.load();
+                }
                 refreshLive(false);
                 demo=!demo;
                 browsing=settingsMode=false;
@@ -2406,6 +2464,7 @@ void loop() {
             }
         }
         if (newReport) {
+            if (pageCountSource==&rx) pageCountSource=nullptr;
             const auto &incoming=rx.at(0);
             Serial.println(incoming.text.c_str());
             if (live.add(incoming,lastByte,rx)) {
