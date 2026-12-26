@@ -64,23 +64,26 @@ M5Canvas mapBackground(&M5.Display);
 bool mapBackgroundAvailable=false, mapBackgroundReady=false;
 M5Canvas mapFrame(&M5.Display);
 bool mapFrameAvailable=false, mapFrameReady=false, mapFrameDirty=true, mapFrameGpsValid=false;
-double mapFrameGpsLatitude=0,mapFrameGpsLongitude=0,mapFrameHeight=2.0;
-constexpr uint32_t mapFrameTransparent=0xff00ff;
+double mapFrameGpsLatitude=0,mapFrameGpsLongitude=0;
+double mapFitGpsLatitude=0,mapFitGpsLongitude=0;
+bool viewportFollowsGps=true;
+constexpr int mapPanelX=564,mapPanelY=66,mapPanelWidth=700,mapPanelHeight=638;
 lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
 Stream &gnssStream() { return gnssPort==GnssPort::Usb?static_cast<Stream&>(usbGps):static_cast<Stream&>(gps); }
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
-constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8;
-constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails;
+constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8, renderMarker=16;
+constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails|renderMarker;
 uint8_t dirtyRegions=renderAll;
 void markDirty(uint8_t regions=renderAll) { dirty=true; dirtyRegions|=regions; }
 bool receiverDetails=false;
+bool drawnReportFullWidth=false;
 bool tapActionPendingRelease=false;
 bool mapZoomed=false;
 double mapZoomLatitude=0,mapZoomLongitude=0,mapZoomHeight=2.0;
 double gpsLatitude = 0, gpsLongitude = 0;
-uint32_t lastByte, lastConfig, lastDraw;
+uint32_t lastByte, lastConfig, lastStatusUpdate, lastClockCheck;
 struct TextLine {
     std::string text;
     bool title;
@@ -1137,7 +1140,7 @@ void selectReport(unsigned index) {
         }
         layoutReport(members,selectedLayout);
     }
-    markDirty();
+    markDirty(drawnReportFullWidth==isNankaiGroup(selected) ? (renderBody|renderMap) : renderAll);
 }
 
 void refreshLive(bool focusNew) {
@@ -1151,6 +1154,7 @@ void refreshLive(bool focusNew) {
         if (!focusNew) return;
         demo=false;
         settingsMode=false;
+        markDirty();
     }
     if (browsing || settingsMode) return;
     unsigned next=0;
@@ -1175,25 +1179,28 @@ void drawReceiverStatus(uint32_t now,bool force) {
     };
     if (force || previousGps!=static_cast<int>(gpsFix)) {
         metric(334,145,343,gpsFix?"GPS測位中":"GPS探索中",gpsFix?green:amber,20);
-        if (!force) previousGps=static_cast<int>(gpsFix);
+        previousGps=static_cast<int>(gpsFix);
     }
     if (force || previousL1s!=static_cast<int>(l1s)) {
         metric(515,103,524,l1s?"L1S受信":"L1S待機",l1s?green:amber,20);
-        if (!force) previousL1s=static_cast<int>(l1s);
+        previousL1s=static_cast<int>(l1s);
     }
 }
 
-void drawStatusClock(bool force) {
+int statusClockX() { return demo?930:654; }
+
+bool drawStatusClock(bool force) {
     static char previous[16]{};
     char value[16]{};
     time_t t=time(nullptr);
     if (synced) strftime(value,sizeof value,"%H:%M:%S",localtime(&t));
     else strlcpy(value,"時刻待機",sizeof value);
-    if (!force && !strcmp(value,previous)) return;
-    const int x=demo?930:654;
+    if (!force && !strcmp(value,previous)) return false;
+    const int x=statusClockX();
     lcd().fillRect(x,12,96,40,demo?amber:panel);
     centered(x,22,96,value,demo?bg:ink,20);
-    if (!force) strlcpy(previous,value,sizeof previous);
+    strlcpy(previous,value,sizeof previous);
+    return true;
 }
 
 void drawBatteryStatus(bool force) {
@@ -1224,11 +1231,9 @@ void drawBatteryStatus(bool force) {
             lcd().drawLine(batteryX+12,batteryY+9,batteryX+9,batteryY+13,amber);
         }
     }
-    if (!force) {
-        previousShown=connected;
-        previousLevel=level;
-        previousCharging=charging;
-    }
+    previousShown=connected;
+    previousLevel=level;
+    previousCharging=charging;
 }
 
 void statusBar(uint32_t now) {
@@ -1472,6 +1477,8 @@ void fitReportTargets(const MapOverlay *regionalMap) {
     }
     visitAutoFitAreas(details,areas,includeRemoteIslands,include);
     if (!changed) return;
+    const double gpsLon=mapLongitude(gpsLongitude);
+    viewportFollowsGps=gpsFix && (gpsLatitude<south || gpsLatitude>north || gpsLon<west || gpsLon>east);
     if (gpsFix) include(gpsLatitude,gpsLongitude);
     const double margin=gpsFix?50.0:padding;
     const double height=622.0*std::fmax((north-south)/(622-2*margin),
@@ -1809,6 +1816,7 @@ void drawJapanMap() {
         return prefectureColors[p];
     };
     viewport=japanOverview;
+    viewportFollowsGps=true;
     if (gpsFix) viewport={"自動",gpsLatitude,gpsLongitude,2.0};
     if (view().count) fitReportTargets(category?&combined:nullptr);
     if (mapZoomed) viewport={"手動",mapZoomLatitude,mapZoomLongitude,mapZoomHeight};
@@ -1963,7 +1971,6 @@ void drawJapanMap() {
         if (pin.width) drawMarkerAt(pin.x,pin.y,pin.color,true);
     for (const auto &pin:detailPins)
         drawMarkerAt(pin.x,pin.y,pin.color,true);
-    if (gpsFix && insideJapanMap(gpsLatitude,gpsLongitude)) drawMarker(gpsLatitude,gpsLongitude,green,true);
     const unsigned coordinateCount=!category && view().count?view().groupCoordinateCount(selected):0;
     const bool hasCoordinate=coordinateCount!=0;
     for (unsigned i=0;hasCoordinate && i<view().groupSize(selected);++i) {
@@ -2012,6 +2019,17 @@ bool availableMove(Move move) {
     return false;
 }
 
+void showReportPage(unsigned nextPage) {
+    const auto previousCategory=currentCategory();
+    page=nextPage;
+    if (previousCategory==currentCategory()) {
+        markDirty(renderBody);
+    } else {
+        mapFrameDirty=true;
+        markDirty(renderBody|renderMap);
+    }
+}
+
 void navigate(Move move) {
     if (!availableMove(move)) return;
     lastTurn=millis();
@@ -2019,11 +2037,9 @@ void navigate(Move move) {
     switch (move) {
         case Move::previousGroup: selectReport(selected?selected-1:groups-1); break;
         case Move::nextGroup: selectReport((selected+1)%groups); break;
-        case Move::previousPage: --page; break;
-        case Move::nextPage: ++page; break;
+        case Move::previousPage: showReportPage(page-1); break;
+        case Move::nextPage: showReportPage(page+1); break;
     }
-    mapFrameDirty=true;
-    markDirty(renderBody|renderMap);
 }
 
 void advanceReport() {
@@ -2039,41 +2055,78 @@ uint32_t tintedPanel(uint32_t accent,unsigned divisor) {
     return color;
 }
 
+void rememberMapPosition() {
+    mapFrameGpsValid=gpsFix;
+    mapFrameGpsLatitude=gpsLatitude;
+    mapFrameGpsLongitude=gpsLongitude;
+}
+
+void drawCurrentLocation() {
+    if (!gpsFix || !insideJapanMap(gpsLatitude,gpsLongitude)) return;
+    lcd().setClipRect(24+mapShiftX,74,684,622);
+    drawMarker(gpsLatitude,gpsLongitude,green,true);
+    lcd().clearClipRect();
+}
+
+void drawMapPanel() {
+    if (mapFrameAvailable) {
+        if (!mapFrameReady || mapFrameDirty) {
+            auto *destination=surface;
+            surface=&mapFrame;
+            lcd().fillScreen(bg);
+            drawJapanMap();
+            surface=destination;
+        }
+        lcd().setClipRect(mapPanelX,mapPanelY,mapPanelWidth,mapPanelHeight);
+        mapFrame.pushSprite(surface,0,0);
+        lcd().clearClipRect();
+    } else {
+        lcd().fillRect(mapPanelX,mapPanelY,mapPanelWidth,mapPanelHeight,bg);
+        drawJapanMap();
+    }
+    drawCurrentLocation();
+    if (mapFrameDirty || !mapFrameReady || !mapFrameAvailable) {
+        mapFitGpsLatitude=gpsLatitude;
+        mapFitGpsLongitude=gpsLongitude;
+    }
+    mapFrameReady=true;
+    mapFrameDirty=false;
+    rememberMapPosition();
+}
+
+struct MarkerRegion { int x,y,w,h; };
+
+MarkerRegion redrawMapMarker() {
+    int left=708+mapShiftX,right=24+mapShiftX,top=696,bottom=74;
+    auto include=[&](double lat,double lon) {
+        if (!insideJapanMap(lat,lon)) return;
+        int x,y;
+        mapPoint(lat,lon,x,y);
+        left=std::min(left,x-18); right=std::max(right,x+19);
+        top=std::min(top,y-18); bottom=std::max(bottom,y+19);
+    };
+    if (mapFrameGpsValid) include(mapFrameGpsLatitude,mapFrameGpsLongitude);
+    if (gpsFix) include(gpsLatitude,gpsLongitude);
+    left=std::max(left,24+mapShiftX); right=std::min(right,708+mapShiftX);
+    top=std::max(top,74); bottom=std::min(bottom,696);
+    const MarkerRegion region{left,top,right-left,bottom-top};
+    if (region.w>0 && region.h>0) {
+        lcd().setClipRect(region.x,region.y,region.w,region.h);
+        mapFrame.pushSprite(surface,0,0);
+        lcd().clearClipRect();
+        drawCurrentLocation();
+    }
+    rememberMapPosition();
+    return region;
+}
+
 void drawReport() {
     const bool fullWidth=isNankaiGroup(selected);
+    drawnReportFullWidth=fullWidth;
     const unsigned displayRows=pageRows();
     const int px=16;
     const int pw=fullWidth?1248:534;
-    if (!fullWidth) {
-        if (mapFrameAvailable) {
-            if (!mapFrameReady || mapFrameDirty) {
-                auto *destination=surface;
-                surface=&mapFrame;
-                lcd().fillScreen(mapFrameTransparent);
-                drawJapanMap();
-                surface=destination;
-                mapFrameReady=true;
-                mapFrameDirty=false;
-                mapFrameHeight=viewport.height;
-                mapFrameGpsValid=gpsFix;
-                if (gpsFix) {
-                    mapFrameGpsLatitude=gpsLatitude;
-                    mapFrameGpsLongitude=gpsLongitude;
-                }
-            }
-            mapFrame.pushSprite(surface,0,0,mapFrameTransparent);
-        } else {
-            drawJapanMap();
-            mapFrameReady=true;
-            mapFrameDirty=false;
-            mapFrameHeight=viewport.height;
-            mapFrameGpsValid=gpsFix;
-            if (gpsFix) {
-                mapFrameGpsLatitude=gpsLatitude;
-                mapFrameGpsLongitude=gpsLongitude;
-            }
-        }
-    }
+    lcd().fillRect(px,66,pw,638,bg);
     lcd().fillRoundRect(px,66,pw,638,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
@@ -2532,7 +2585,10 @@ void loop() {
         lastByte=millis();
         const bool hadFix=gpsFix;
         clockByte(b);
-        if (gpsFix!=hadFix) markDirty(renderStatus|renderMap);
+        if (gpsFix!=hadFix) {
+            mapFrameDirty=true;
+            markDirty(renderStatus|renderMap);
+        }
         bool newReport=rx.feed(b,lastByte);
         if (gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335) {
             uint8_t frame[32],satelliteId=0;
@@ -2565,18 +2621,25 @@ void loop() {
             }
         }
     }
-    if (mapFrameReady) {
+    if (mapFrameReady && !settingsMode && !isNankaiGroup(selected)) {
         bool moved=mapFrameGpsValid!=gpsFix;
         if (gpsFix && mapFrameGpsValid) {
-            const double scale=622.0/std::max(mapFrameHeight,0.25);
-            const double dx=(mapLongitude(gpsLongitude)-mapLongitude(mapFrameGpsLongitude))*scale*mapAspect;
-            const double dy=(gpsLatitude-mapFrameGpsLatitude)*scale;
-            moved=dx*dx+dy*dy>=1.0;
+            int x,y,oldX,oldY;
+            mapPoint(gpsLatitude,gpsLongitude,x,y);
+            mapPoint(mapFrameGpsLatitude,mapFrameGpsLongitude,oldX,oldY);
+            moved=x!=oldX || y!=oldY;
+            if (!mapZoomed && moved) {
+                // Refit before GPS leaves the padded map or when the viewport
+                // follows a moving position. Reuse the map for small movements.
+                int fitX,fitY;
+                mapPoint(mapFitGpsLatitude,mapFitGpsLongitude,fitX,fitY);
+                const bool outOfBounds=x<44+mapShiftX || x>=688+mapShiftX || y<94 || y>=676;
+                mapFrameDirty|=outOfBounds || (viewportFollowsGps &&
+                    (std::abs(x-fitX)>=8 || std::abs(y-fitY)>=8));
+            }
         }
-        if (moved) {
-            mapFrameDirty=true;
-            if (!settingsMode) markDirty(renderMap);
-        }
+        if (moved)
+            markDirty(mapFrameDirty || !mapFrameAvailable?renderMap:renderMarker);
     }
     uint32_t now=millis();
     updateAlarm(now);
@@ -2588,9 +2651,7 @@ void loop() {
     const unsigned seconds=intervals[intervalIndex];
     if (!settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
         if ((page+1)*pageRows()<lines.size()) {
-            ++page;
-            mapFrameDirty=true;
-            markDirty(renderBody|renderMap);
+            showReportPage(page+1);
         }
         else {
             const unsigned groups=view().groupCount();
@@ -2601,29 +2662,45 @@ void loop() {
         lastTurn=now;
     }
     if (gnssModule==GnssModule::At6668 && (!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
+    auto pushRegion=[](int x,int y,int width,int height) {
+        M5.Display.setClipRect(x,y,width,height);
+        canvas.pushSprite(&M5.Display,0,0);
+        M5.Display.clearClipRect();
+    };
     if (dirty) {
-        lcd().fillScreen(bg);
+        const bool full=surface!=&canvas || settingsMode || dirtyRegions==renderAll;
+        const bool fullWidth=isNankaiGroup(selected);
+        const bool restoreDetails=(dirtyRegions&renderDetails) && !receiverDetails;
+        const bool redrawStatus=full || (dirtyRegions&renderStatus);
+        const bool redrawBody=full || restoreDetails || (dirtyRegions&renderBody);
+        const bool redrawMap=!fullWidth && (full || restoreDetails || (dirtyRegions&renderMap) ||
+            (receiverDetails && (dirtyRegions&renderMarker)));
+        const bool redrawDetails=receiverDetails &&
+            (full || (dirtyRegions&renderDetails) || redrawBody || redrawMap);
+        MarkerRegion marker{0,0,0,0};
+        if (full) lcd().fillScreen(bg);
         if (settingsMode) drawSettings();
         else {
-            statusBar(now);
-            drawReport();
-            if (receiverDetails) drawReceiverDetails(now);
+            if (redrawStatus) {
+                lcd().fillRect(0,0,1280,66,bg);
+                statusBar(now);
+                lastClockCheck=now;
+                lastStatusUpdate=now;
+            }
+            if (redrawMap) drawMapPanel();
+            else if (!fullWidth && mapFrameAvailable && (dirtyRegions&renderMarker))
+                marker=redrawMapMarker();
+            if (redrawBody) drawReport();
+            if (redrawDetails) drawReceiverDetails(now);
         }
         if (surface==&canvas) {
-            if (settingsMode || dirtyRegions==renderAll) canvas.pushSprite(0,0);
+            if (full) canvas.pushSprite(0,0);
             else {
-                auto pushRegion=[](int x,int y,int width,int height) {
-                    M5.Display.setClipRect(x,y,width,height);
-                    canvas.pushSprite(&M5.Display,0,0);
-                    M5.Display.clearClipRect();
-                };
-                if (dirtyRegions&renderStatus) pushRegion(0,0,1280,66);
-                const bool fullWidth=isNankaiGroup(selected);
-                if (dirtyRegions&renderBody)
-                    pushRegion(16,66,fullWidth?1248:534,638);
-                if ((dirtyRegions&renderMap) && !fullWidth)
-                    pushRegion(564,66,700,638);
-                if (receiverDetails || (dirtyRegions&renderDetails)) pushRegion(186,112,908,496);
+                if (redrawStatus) pushRegion(0,0,1280,66);
+                if (redrawBody) pushRegion(16,66,fullWidth?1248:534,638);
+                if (redrawMap) pushRegion(mapPanelX,mapPanelY,mapPanelWidth,mapPanelHeight);
+                else if (marker.w>0 && marker.h>0) pushRegion(marker.x,marker.y,marker.w,marker.h);
+                if (redrawDetails) pushRegion(186,112,908,496);
             }
         }
         static bool firstFrame=true;
@@ -2633,19 +2710,25 @@ void loop() {
         }
         dirty=false;
         dirtyRegions=0;
-        lastDraw=now;
-    } else if (!settingsMode && now-lastDraw>=1000) {
-        // Update only changing status elements to avoid repainting the whole header each second.
-        auto *destination=surface;
-        surface=&M5.Display;
+    }
+    // Map and body redraws can happen more often than once a second. The clock
+    // must still reach the display even if neither redraw includes the header.
+    const uint32_t afterDraw=millis();
+    if (!settingsMode && afterDraw-lastClockCheck>=100) {
+        lastClockCheck=afterDraw;
+        if (drawStatusClock(false) && surface==&canvas)
+            pushRegion(statusClockX(),12,96,40);
+    }
+    if (!settingsMode && afterDraw-lastStatusUpdate>=1000) {
+        lastStatusUpdate=afterDraw;
         if (!demo) {
-            drawReceiverStatus(now,false);
+            auto *destination=surface;
+            surface=&M5.Display;
+            drawReceiverStatus(afterDraw,false);
             drawBatteryStatus(false);
+            surface=destination;
         }
-        drawStatusClock(false);
-        surface=destination;
-        if (receiverDetails) drawReceiverDetailsValues(now);
-        lastDraw=now;
+        if (receiverDetails) drawReceiverDetailsValues(afterDraw);
     }
     delay(4);
 }
