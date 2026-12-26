@@ -1249,6 +1249,11 @@ void drawJapanMap() {
         const unsigned intensity=combined.seismicIntensityByPrefecture[p+1];
         if (intensity) prefectureColors[p]=subdued?muted:seismicMapColor(intensity);
     }
+    uint64_t reportedPrefectures=combined.prefectures;
+    for (unsigned p=0;p<47;++p)
+        if (prefectureColors[p] || regionalMap.prefectureColors[p].fill ||
+            combined.seismicIntensityByPrefecture[p+1])
+            reportedPrefectures|=uint64_t{1}<<p;
     auto prefectureStroke=[&](unsigned p) {
         if (subdued) return muted;
         if (category && regionalMap.prefectureColors[p].stroke) return regionalMap.prefectureColors[p].stroke;
@@ -1325,8 +1330,8 @@ void drawJapanMap() {
     }
     drawMunicipalBoundaries();
     if (viewport.height<=4.0) drawPrefectureBoundaries();
-    else for (const auto &ring : JapanMapData::rings) {
-        if (ring.count<2) continue;
+    else if (view().count) for (const auto &ring : JapanMapData::rings) {
+        if (ring.count<2 || !(reportedPrefectures&(uint64_t{1}<<(ring.prefecture-1)))) continue;
         for (unsigned i=1; i<ring.count; ++i) {
             const auto &a=JapanMapData::points[ring.start+i-1];
             const auto &b=JapanMapData::points[ring.start+i];
