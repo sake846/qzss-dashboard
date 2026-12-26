@@ -1081,8 +1081,7 @@ void refreshLive(bool focusNew) {
 }
 
 void drawReceiverStatus(uint32_t now,bool force) {
-    static int previousGps=-1,previousL1s=-1,previousPort=-2,previousUsbState=-2;
-    static uint16_t previousVid=0,previousPid=0;
+    static int previousGps=-1,previousL1s=-1;
     const bool live=seen && now-lastByte<3500;
     const bool l1s=live && rx.valid && now-rx.lastValid<5000;
     auto metric=[](int clearX,int clearWidth,int dotX,const char *text,uint32_t color,int fontSize) {
@@ -1095,21 +1094,8 @@ void drawReceiverStatus(uint32_t now,bool force) {
         if (!force) previousGps=static_cast<int>(gpsFix);
     }
     if (force || previousL1s!=static_cast<int>(l1s)) {
-        metric(479,103,488,l1s?"L1S受信":"L1S待機",l1s?green:amber,20);
+        metric(515,103,524,l1s?"L1S受信":"L1S待機",l1s?green:amber,20);
         if (!force) previousL1s=static_cast<int>(l1s);
-    }
-    const int port=gpsReady?(gnssPort==GnssPort::Usb?1:0):-1;
-    const uint16_t vid=usbGps.deviceVid(),pid=usbGps.devicePid();
-    const bool usbSeen=usbHostStarted && usbGps.deviceCount()>0;
-    const int usbState=!usbHostStarted?-1:usbGps.connected()?2:usbSeen?1:0;
-    if (force || previousPort!=port || previousUsbState!=usbState || previousVid!=vid || previousPid!=pid) {
-        const char *connection=port>=0?(port?"GPS USB":"PORT.A"):
-            !usbHostStarted?"USB停止":usbGps.connected()?"USB接続":usbSeen?"USB検出":"USB検索";
-        metric(582,108,591,connection,port>=0 || usbGps.connected()?green:amber,20);
-        previousPort=port;
-        previousUsbState=usbState;
-        previousVid=vid;
-        previousPid=pid;
     }
 }
 
@@ -1120,8 +1106,9 @@ void drawStatusClock(bool force) {
     if (synced) strftime(value,sizeof value,"%H:%M:%S",localtime(&t));
     else strlcpy(value,"時刻待機",sizeof value);
     if (!force && !strcmp(value,previous)) return;
-    lcd().fillRect(690,12,100,40,panel);
-    centered(690,22,100,value,ink,20);
+    const int x=demo?930:654;
+    lcd().fillRect(x,12,96,40,demo?amber:panel);
+    centered(x,22,96,value,demo?bg:ink,20);
     if (!force) strlcpy(previous,value,sizeof previous);
 }
 
@@ -1164,7 +1151,8 @@ void statusBar(uint32_t now) {
     if (demo) {
         lcd().fillRoundRect(16,8,1028,48,10,amber);
         label(34,20,"デモ  |  DCR・DCX 公式試験配信データ",bg,24);
-        label(696,22,"実際の災害情報ではありません",bg,20);
+        label(620,22,"実際の災害情報ではありません",bg,20);
+        drawStatusClock(true);
         lcd().fillRoundRect(1058,8,98,48,10,buttonBg);
         centered(1058,22,98,"デモ終了",ink,20);
         lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
@@ -1189,17 +1177,18 @@ void statusBar(uint32_t now) {
     lcd().fillRoundRect(324,12,580,40,10,panel);
     drawReceiverStatus(now,true);
     lcd().fillRoundRect(930,8,116,48,10,buttonBg);
-    centered(930,22,116,"受信詳細",infoBlue,18);
+    centered(930,22,116,"受信詳細",ink,20);
     drawStatusClock(true);
     drawBatteryStatus(true);
 
-    lcd().fillRoundRect(1058,8,98,48,10,browsing?amber:buttonBg);
-    centered(1058,22,98,browsing?"現在へ":"受信履歴",browsing?bg:green,20);
+    lcd().fillRoundRect(1058,8,98,48,10,buttonBg);
+    if (browsing) lcd().drawRoundRect(1058,8,98,48,10,amber);
+    centered(1058,22,98,browsing?"現在へ":"受信履歴",ink,20);
     lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
     centered(1168,22,96,"設定",ink,20);
 }
 
-void drawReceiverDetailsValues(uint32_t now) {
+void drawReceiverDetailsValues(uint32_t now,bool force=false) {
     const bool live=seen && now-lastByte<3500;
     const bool binaryDcr=gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335;
     const bool qsm=live && (binaryDcr?(binaryDcrFrames && now-lastBinaryDcr<5000):
@@ -1208,9 +1197,25 @@ void drawReceiverDetailsValues(uint32_t now) {
     auto age=[](uint32_t time,uint32_t now) {
         return (now-time)/1000;
     };
-    auto valueRow=[](int y,const char *value,uint32_t color) {
+    struct Row { char text[96]; uint32_t color; };
+    static Row previous[10]{};
+    static bool previousBinary=false;
+    const bool labelsChanged=force || previousBinary!=binaryDcr;
+    if (labelsChanged) {
+        lcd().fillRect(240,328,276,68,bg);
+        label(240,330,binaryDcr?"バイナリ電文":"QZQSM 電文",muted,24);
+        label(240,366,binaryDcr?"バイナリ状態":"QZQSM 状態",muted,24);
+        previousBinary=binaryDcr;
+    }
+    bool changed=labelsChanged;
+    auto valueRow=[&](int y,const char *value,uint32_t color) {
+        auto &row=previous[(y-222)/36];
+        if (!force && row.color==color && !strcmp(row.text,value)) return;
+        strlcpy(row.text,value,sizeof row.text);
+        row.color=color;
         lcd().fillRect(516,y-2,558,32,bg);
         label(520,y,value,color,24);
+        changed=true;
     };
     char value[96];
     snprintf(value,sizeof value,"%s   時刻 %s",gpsFix?"測位中":"測位待ち",
@@ -1274,6 +1279,11 @@ void drawReceiverDetailsValues(uint32_t now) {
     valueRow(510,value,rx.badNmea?amber:muted);
     snprintf(value,sizeof value,"%u 件   時刻 %s",rx.failed,synced?"同期済":"未同期");
     valueRow(546,value,rx.failed?amber:muted);
+    if (!force && changed && surface==&canvas) {
+        M5.Display.setClipRect(labelsChanged?240:516,220,labelsChanged?834:558,356);
+        canvas.pushSprite(&M5.Display,0,0);
+        M5.Display.clearClipRect();
+    }
 }
 
 void drawReceiverDetails(uint32_t now) {
@@ -1283,12 +1293,11 @@ void drawReceiverDetails(uint32_t now) {
     label(232,148,"受信状態の詳細",ink,32);
     label(832,156,"タップで閉じる",muted,20);
     constexpr int rowY[]={222,258,294,330,366,402,438,474,510,546};
-    const bool binaryDcr=gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335;
-    const char *rowTitle[]={"GPS","機種 / 接続","最終UARTデータ",binaryDcr?"バイナリ電文":"QZQSM 電文",
-        binaryDcr?"バイナリ状態":"QZQSM 状態",
+    const char *rowTitle[]={"GPS","機種 / 接続","最終UARTデータ",nullptr,nullptr,
         "L1S 有効フレーム","MT43 / MT44","破棄フレーム","不正なQZQSM","本文の復号失敗"};
-    for (unsigned i=0;i<std::size(rowY);++i) label(240,rowY[i],rowTitle[i],muted,24);
-    drawReceiverDetailsValues(now);
+    for (unsigned i=0;i<std::size(rowY);++i)
+        if (rowTitle[i]) label(240,rowY[i],rowTitle[i],muted,24);
+    drawReceiverDetailsValues(now,true);
 }
 
 struct MapRange { const char *name; double lat,lon,height; };
@@ -2342,7 +2351,7 @@ void loop() {
                 }
             }
             markDirty();
-        } else if (touch.y<62 && touch.x>=930 && touch.x<1046) {
+        } else if (!demo && touch.y<62 && touch.x>=930 && touch.x<1046) {
             receiverDetails=true;
             markDirty(renderDetails);
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
@@ -2460,7 +2469,7 @@ void loop() {
                     pushRegion(16,66,fullWidth?1248:534,638);
                 if ((dirtyRegions&renderMap) && !fullWidth)
                     pushRegion(564,66,700,638);
-                if (dirtyRegions&renderDetails) pushRegion(186,112,908,496);
+                if (receiverDetails || (dirtyRegions&renderDetails)) pushRegion(186,112,908,496);
             }
         }
         dirty=false;
@@ -2470,11 +2479,13 @@ void loop() {
         // Update only changing status elements to avoid repainting the whole header each second.
         auto *destination=surface;
         surface=&M5.Display;
-        drawReceiverStatus(now,false);
+        if (!demo) {
+            drawReceiverStatus(now,false);
+            drawBatteryStatus(false);
+        }
         drawStatusClock(false);
-        drawBatteryStatus(false);
-        if (receiverDetails) drawReceiverDetailsValues(now);
         surface=destination;
+        if (receiverDetails) drawReceiverDetailsValues(now);
         lastDraw=now;
     }
     delay(4);
