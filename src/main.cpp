@@ -94,6 +94,7 @@ struct TextLine {
     bool continuation=false;
     bool region=false;
     bool paragraphStart=false;
+    bool sectionLabel=false;
 };
 struct ReportSection {
     size_t start;
@@ -946,15 +947,15 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
             const auto titleEnd=body.find('\n');
             const std::string sectionTitle(body.substr(0,titleEnd));
             sections.push_back({lines.size(),sectionTitle,stamp,reportHeadingColor(report)});
-            if (!member && headerLines(sectionTitle,maxLineWidth-1).size()<=2) {
+            if (!member && headerLines(sectionTitle,maxLineWidth-19).size()<=2) {
                 if (titleEnd==body.npos) body={};
                 else body.remove_prefix(titleEnd+1);
             } else if (member && !browsing) {
                 lines.push_back({stamp,true,reportColor(report)});
             }
         }
-        bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-1).size()>2);
-        bool instruction=false,atLineStart=true;
+        bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-19).size()>2);
+        bool instruction=false,region=false,atLineStart=true;
         bool wrappedLine=false;
         bool paragraphStart=false;
         const auto headingColor=reportHeadingColor(report);
@@ -967,8 +968,21 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 else if (line.find("警報解除")!=line.npos) color=clearGreen;
             }
             if (!line.empty()) {
+                if (!fullWidth && (instruction || region)) {
+                    const bool startsSection=lines.empty() ||
+                        (instruction?!lines.back().instruction:!lines.back().region);
+                    if (startsSection && lines.size()%rowsPerPage==rowsPerPage-1)
+                        finishPage(lines,rowsPerPage);
+                    if (startsSection || lines.size()%rowsPerPage==0) {
+                        lines.push_back({instruction?"行動指示":"対象地域",true,headingColor});
+                        lines.back().sectionLabel=true;
+                        lines.back().paragraphStart=paragraphStart;
+                        paragraphStart=false;
+                    }
+                }
                 lines.push_back({line,title,color});
                 lines.back().instruction=instruction;
+                lines.back().region=region;
                 lines.back().continuation=wrappedLine;
                 lines.back().paragraphStart=paragraphStart;
                 paragraphStart=false;
@@ -977,6 +991,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
         };
         while (!body.empty()) {
             if (atLineStart) {
+                instruction=region=false;
                 const auto group=std::find_if(report.regionGroups.begin(),report.regionGroups.end(),
                     [&](const QzssDcr::RegionGroup &g) {
                         return !g.regions.empty() && body.starts_with(g.original) &&
@@ -1058,6 +1073,8 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                     continue;
                 }
                 instruction=std::find(report.instructions.begin(),report.instructions.end(),raw)!=report.instructions.end();
+                region=!instruction && !raw.empty() &&
+                    std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end();
                 lcd().setFont(fullWidth || instruction?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
                 atLineStart=false;
             }
@@ -1068,7 +1085,8 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
             if (glyph=="\n") { flush(); title=false; atLineStart=true; wrappedLine=false; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
             line.append(glyph);
-            if (lcd().textWidth(line.c_str())>maxLineWidth) {
+            const int lineWidth=region && !fullWidth?482:maxLineWidth;
+            if (lcd().textWidth(line.c_str())>lineWidth) {
                 line.resize(line.size()-n);
                 flush();
                 wrappedLine=true;
@@ -2007,6 +2025,13 @@ void advanceReport() {
     else navigate(Move::nextGroup);
 }
 
+uint32_t tintedPanel(uint32_t accent,unsigned divisor) {
+    uint32_t color=0;
+    for (int shift:{0,8,16})
+        color|=((((divisor-1)*((panel>>shift)&255)+((accent>>shift)&255))/divisor)<<shift);
+    return color;
+}
+
 void drawReport() {
     const bool fullWidth=isNankaiGroup(selected);
     const unsigned displayRows=pageRows();
@@ -2077,17 +2102,14 @@ void drawReport() {
             if (firstNewline!=std::string::npos)
                 heading=r.text.substr(firstNewline+1,next-firstNewline-1);
         }
-        uint32_t headingBackground=0;
-        for (int shift:{0,8,16})
-            headingBackground|=((3*((panel>>shift)&255)+((accent>>shift)&255))/4)<<shift;
-        lcd().fillRoundRect(px+16,76,pw-32,54,10,headingBackground);
-        lcd().drawRoundRect(px+16,76,pw-32,54,10,accent);
-        const int headingWidth=fullWidth?1202:488;
+        const int cardX=px+16,cardWidth=pw-32;
+        const int titleX=cardX+16,headingWidth=cardWidth-32;
+        lcd().fillRoundRect(cardX,76,cardWidth,54,10,tintedPanel(accent,4));
+        lcd().fillRoundRect(cardX+5,85,4,36,2,accent);
         lcd().setFont(&fonts::lgfxJapanGothic_32);
         if (lcd().textWidth(heading.c_str())<=headingWidth-1) {
-            const int x=px+16+(pw-32-lcd().textWidth(heading.c_str()))/2;
-            label(x,87,heading.c_str(),accent,32);
-            label(x+1,87,heading.c_str(),accent,32);
+            label(titleX,87,heading.c_str(),accent,32);
+            label(titleX+1,87,heading.c_str(),accent,32);
         } else {
             auto wrapped=headerLines(heading,headingWidth-1);
             if (wrapped.size()>2) {
@@ -2102,31 +2124,61 @@ void drawReport() {
             }
             for (unsigned i=0;i<wrapped.size();++i) {
                 const auto &text=wrapped[i].cells[0];
-                const int x=px+16+(pw-32-lcd().textWidth(text.c_str()))/2;
                 const int y=wrapped.size()==1?91:79+i*24;
-                label(x,y,text.c_str(),accent,24);
-                label(x+1,y,text.c_str(),accent,24);
+                label(titleX,y,text.c_str(),accent,24);
+                label(titleX+1,y,text.c_str(),accent,24);
             }
         }
-        lcd().fillRoundRect(px+16,142,5,25,2,accent);
-        label(px+30,142,category?lines[first].stamp.c_str():section?section->stamp.c_str():issue.c_str(),muted,24);
+
+        std::string_view time=category?lines[first].stamp:section?section->stamp:issue;
+        std::string_view classification;
+        if (time.starts_with("【")) {
+            const auto closing=time.find("】 ");
+            if (closing!=time.npos) {
+                classification=time.substr(std::strlen("【"),closing-std::strlen("【"));
+                time.remove_prefix(closing+std::strlen("】 "));
+            }
+        }
+        const bool reception=time.starts_with("受信");
+        if (time.starts_with("受信 ")) time.remove_prefix(std::strlen("受信 "));
+        else if (reception) time="不明";
+        if (time.ends_with(" 発表")) time.remove_suffix(std::strlen(" 発表"));
+        if (time=="発表時刻不明" || time.empty()) time="不明";
+        const std::string timeText(time);
+        label(cardX,142,reception?"受信":"発表",muted,20);
+        label(cardX+52,139,timeText.c_str(),ink,24);
+        const int timeEnd=cardX+52+lcd().textWidth(timeText.c_str());
+        if (r.training) classification="訓練・試験";
+        const std::string badge(classification);
+        lcd().setFont(&fonts::lgfxJapanGothicP_20);
+        const int badgeWidth=badge.empty()?0:lcd().textWidth(badge.c_str())+14;
+        const int metadataRight=cardX+cardWidth;
         if (category) {
-            snprintf(s,sizeof s,category.hazard==14?"%u海域":"%u地域",regionCount(category));
-        } else snprintf(s,sizeof s,"%u電文",view().groupSize(selected));
-        centered(px+pw-116,145,102,s,muted,20);
-        lcd().drawFastHLine(px+16,174,pw-32,rule);
+            snprintf(s,sizeof s,category.hazard==14?"対象 %u海域":"対象 %u地域",regionCount(category));
+            const int countX=metadataRight-lcd().textWidth(s);
+            if (timeEnd+10+(r.training?badgeWidth+8:0)<=countX)
+                label(countX,142,s,muted,20);
+        }
+        if (badgeWidth && timeEnd+10+badgeWidth<=metadataRight &&
+            (r.training || !category || timeEnd+10+badgeWidth<metadataRight-120)) {
+            lcd().fillRoundRect(timeEnd+10,137,badgeWidth,28,7,tintedPanel(accent,6));
+            label(timeEnd+17,142,badge.c_str(),muted,20);
+        }
+        lcd().drawFastHLine(cardX,180,cardWidth,rule);
         const size_t start=first+(category?1:0);
         size_t end=std::min(lines.size(),first+displayRows);
         while (end>start && lines[end-1].text.empty()) --end;
         auto rowHeight=[&](const TextLine &line) {
-            if (fullWidth) return 36;
+            if (fullWidth) return 35;
+            if (line.sectionLabel) return 24;
             return line.instruction?33:30;
         };
         auto sectionGap=[&](size_t i) {
             if (i==start || lines[i].continuation) return 0;
             const auto &line=lines[i],&previous=lines[i-1];
-            if (line.paragraphStart || line.title || line.instruction!=previous.instruction) return 14;
-            if (!previous.title && line.region!=previous.region) return 10;
+            if (previous.sectionLabel) return 0;
+            if (line.paragraphStart || line.title || line.instruction!=previous.instruction) return 12;
+            if (!previous.title && line.region!=previous.region) return 8;
             return 0;
         };
         int textHeight=0,requestedGap=0;
@@ -2134,14 +2186,29 @@ void drawReport() {
             textHeight+=rowHeight(lines[i]);
             requestedGap+=sectionGap(i);
         }
-        // Reduce section gaps on crowded pages while preserving the line heights.
-        const int gapBudget=std::clamp(470-textHeight,0,requestedGap);
-        int rowY=182,gap=0;
+        const int gapBudget=std::clamp(462-textHeight,0,requestedGap);
+        int rowY=186,gap=0;
         for (size_t i=start;i<end;++i) {
             const auto &line=lines[i];
             gap+=sectionGap(i);
             const int y=rowY+(requestedGap?gapBudget*gap/requestedGap:0);
-            rowY+=rowHeight(line);
+            const int height=rowHeight(line);
+            rowY+=height;
+            if (line.sectionLabel) {
+                label(cardX+7,y+1,line.text.c_str(),line.color?line.color:muted,20);
+                continue;
+            }
+            if (line.instruction) {
+                lcd().fillRect(cardX,y,cardWidth,height,tintedPanel(accent,7));
+                lcd().fillRect(cardX,y,3,height,accent);
+                label(cardX+9,y+1,line.text.c_str(),ink,32);
+                continue;
+            }
+            if (line.title) {
+                if (!line.continuation) lcd().fillRoundRect(cardX,y+5,3,19,1,line.color?line.color:accent);
+                label(cardX+9,y+3,line.text.c_str(),line.color?line.color:accent,fullWidth?32:24);
+                continue;
+            }
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
                     if (name.empty()) return;
@@ -2162,17 +2229,21 @@ void drawReport() {
                 drawArea(px+270,line.right);
                 continue;
             }
-            const uint32_t color=line.title?(line.color?line.color:accent):line.color && line.stamp.empty() && !category?line.color:ink;
-            if ((line.region || line.color) && !line.title && !line.continuation)
-                lcd().fillCircle(px+24,y+14,4,color);
-            const int x=line.title?px+16:line.color || line.region?px+36:px+30;
-            if (!line.title && !line.stamp.empty()) {
-                label(x,y+4,line.text.c_str(),color,24);
-                centered(px+pw-214,y+4,198,line.stamp.c_str(),muted,24);
-            } else label(x,y+(line.instruction && !fullWidth?0:4),line.text.c_str(),color,
-                         fullWidth || line.instruction?32:24);
+            const uint32_t color=line.color && line.stamp.empty() && !category?line.color:ink;
+            const bool bulleted=line.region || line.color;
+            if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+14,4,color);
+            const int x=bulleted?px+36:cardX+9;
+            label(x,y+3,line.text.c_str(),color,fullWidth?32:24);
+            if (!line.stamp.empty() && !line.continuation) {
+                lcd().setFont(&fonts::lgfxJapanGothic_24);
+                const int stampX=cardX+cardWidth-lcd().textWidth(line.stamp.c_str());
+                label(stampX,y+3,line.stamp.c_str(),muted,24);
+            }
         }
-        lcd().drawFastHLine(px+16,656,pw-32,rule);
+        const unsigned currentPage=reportPageOffsets[selected]+page+1;
+        const unsigned totalPages=reportPageOffsets.back();
+        lcd().drawFastHLine(cardX,656,cardWidth,rule);
+        lcd().drawFastHLine(cardX,656,std::max(1,int(cardWidth*currentPage/totalPages)),infoBlue);
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (demo)
@@ -2182,10 +2253,12 @@ void drawReport() {
         else
             snprintf(s,sizeof s,"J%02u  受信 %s",r.sv,stamp);
         label(px+16,668,s,muted,demo?14:20);
-        const unsigned currentPage=reportPageOffsets[selected]+page+1;
-        const unsigned totalPages=reportPageOffsets.back();
-        snprintf(s,sizeof s,"%u/%u ページ",currentPage,totalPages);
-        centered(px+pw-144,668,130,s,infoBlue,20);
+        snprintf(s,sizeof s,"%u / %u ページ",currentPage,totalPages);
+        lcd().setFont(&fonts::lgfxJapanGothicP_20);
+        const int pageWidth=lcd().textWidth(s)+16;
+        const int pageX=cardX+cardWidth-pageWidth;
+        lcd().fillRoundRect(pageX,664,pageWidth,28,7,buttonBg);
+        centered(pageX,668,pageWidth,s,ink,20);
     }
 }
 
