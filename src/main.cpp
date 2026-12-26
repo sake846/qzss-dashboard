@@ -39,12 +39,20 @@ HardwareSerial gps(1);
 M5Canvas canvas(&M5.Display);
 M5Canvas mapBackground(&M5.Display);
 bool mapBackgroundAvailable=false, mapBackgroundReady=false;
+M5Canvas mapFrame(&M5.Display);
+bool mapFrameAvailable=false, mapFrameReady=false, mapFrameDirty=true, mapFrameGpsValid=false;
+double mapFrameGpsLatitude=0,mapFrameGpsLongitude=0,mapFrameHeight=2.0;
+constexpr uint32_t mapFrameTransparent=0xff00ff;
 lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
+constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8;
+constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails;
+uint8_t dirtyRegions=renderAll;
+void markDirty(uint8_t regions=renderAll) { dirty=true; dirtyRegions|=regions; }
 bool receiverDetails=false;
-bool settingsButtonPendingRelease=false;
+bool tapActionPendingRelease=false;
 bool mapZoomed=false;
 double mapZoomLatitude=0,mapZoomLongitude=0,mapZoomHeight=2.0;
 double gpsLatitude = 0, gpsLongitude = 0;
@@ -214,7 +222,7 @@ void applyBrightness() {
     if (activeBrightness==percent) return;
     activeBrightness=percent;
     M5.Display.setBrightness((percent*255+50)/100);
-    if (settingsMode) dirty=true;
+    if (settingsMode) markDirty();
 }
 
 void setDimming(Dimming mode) {
@@ -447,7 +455,6 @@ void clockByte(char c) {
     gpsLongitude=newLongitude;
     gpsFix=true;
     lastFix=millis();
-    if (!settingsMode) dirty=true;
 }
 
 void label(int x, int y, const char *s, uint32_t color=ink, int size=24) {
@@ -579,11 +586,12 @@ void selectReport(unsigned index) {
     lastTurn=millis();
     selected=index;
     page=0;
+    mapFrameDirty=true;
     lines.clear();
     sections.clear();
     warnings.clear();
     issue.clear();
-    dirty=true;
+    markDirty();
     if (!view().count) return;
     const bool fullWidth=isNankaiGroup(index);
     lcd().setFont(fullWidth?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
@@ -747,7 +755,7 @@ void selectReport(unsigned index) {
         flush();
     }
     if (lines.empty()) lines.push_back({"",false});
-    dirty=true;
+    markDirty();
 }
 
 void refreshLive(bool focusNew) {
@@ -842,40 +850,35 @@ void statusBar(uint32_t now) {
     centered(1168,22,96,"設定",ink,20);
 }
 
-void drawReceiverDetails(uint32_t now) {
+void drawReceiverDetailsValues(uint32_t now) {
     const bool live=seen && now-lastByte<3500;
     const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
     const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
     auto age=[](uint32_t time,uint32_t now) {
         return (now-time)/1000;
     };
-    lcd().fillRoundRect(186,112,908,496,20,bg);
-    lcd().drawRoundRect(186,112,908,496,20,rule);
-    lcd().fillRoundRect(206,132,868,64,12,buttonBg);
-    label(232,148,"受信状態の詳細",ink,32);
-    label(832,156,"タップで閉じる",muted,20);
-    auto row=[](int y,const char *title,const char *value,uint32_t color) {
-        label(240,y,title,muted,24);
+    auto valueRow=[](int y,const char *value,uint32_t color) {
+        lcd().fillRect(516,y-2,558,32,bg);
         label(520,y,value,color,24);
     };
     char value[96];
     snprintf(value,sizeof value,"%s   時刻 %s",gpsFix?"測位中":"測位待ち",
              synced?"同期済":"未同期");
-    row(222,"GPS",value,gpsFix?green:amber);
+    valueRow(222,value,gpsFix?green:amber);
     snprintf(value,sizeof value,"%s%s",live?"通信中":"信号待ち",
              seen?"":"（起動後の受信なし）");
-    row(258,"UART",value,live?green:amber);
+    valueRow(258,value,live?green:amber);
     if (seen) snprintf(value,sizeof value,"%u秒前に受信",age(lastByte,now));
     else snprintf(value,sizeof value,"受信なし");
-    row(294,"最終UARTデータ",value,live?ink:muted);
+    valueRow(294,value,live?ink:muted);
     snprintf(value,sizeof value,"%u 件",rx.qsm);
-    row(330,"QZQSM 電文",value,qsm?green:muted);
+    valueRow(330,value,qsm?green:muted);
     if (qsm) snprintf(value,sizeof value,"最終 %u秒前",age(rx.lastQsm,now));
     else snprintf(value,sizeof value,"受信待ち");
-    row(366,"QZQSM 状態",value,qsm?ink:amber);
+    valueRow(366,value,qsm?ink:amber);
     snprintf(value,sizeof value,"%u 件   衛星 J%02u / MT%u",
              rx.valid,rx.sv,rx.mt);
-    row(402,"L1S 有効フレーム",value,l1s?green:muted);
+    valueRow(402,value,l1s?green:muted);
     snprintf(value,sizeof value,"MT43 %u件 / MT44 %u件   最終 ",rx.mt43,rx.mt44);
     if (rx.mt43 || rx.mt44) {
         const uint32_t last=rx.mt44 && (!rx.mt43 || now-rx.lastMt44<now-rx.lastMt43)?rx.lastMt44:rx.lastMt43;
@@ -886,13 +889,26 @@ void drawReceiverDetails(uint32_t now) {
         else snprintf(suffix,sizeof suffix,"%u時間前",seconds/3600);
         strlcat(value,suffix,sizeof value);
     } else strlcat(value,"未受信",sizeof value);
-    row(438,"MT43 / MT44",value,(rx.mt43||rx.mt44)?ink:muted);
+    valueRow(438,value,(rx.mt43||rx.mt44)?ink:muted);
     snprintf(value,sizeof value,"%u 件   L1S CRC / 衛星異常",rx.badFrame);
-    row(474,"破棄フレーム",value,rx.badFrame?amber:muted);
+    valueRow(474,value,rx.badFrame?amber:muted);
     snprintf(value,sizeof value,"%u 件   QZQSM チェックサム / 形式異常",rx.badNmea);
-    row(510,"不正なQZQSM",value,rx.badNmea?amber:muted);
+    valueRow(510,value,rx.badNmea?amber:muted);
     snprintf(value,sizeof value,"%u 件   時刻 %s",rx.failed,synced?"同期済":"未同期");
-    row(546,"本文の復号失敗",value,rx.failed?amber:muted);
+    valueRow(546,value,rx.failed?amber:muted);
+}
+
+void drawReceiverDetails(uint32_t now) {
+    lcd().fillRoundRect(186,112,908,496,20,bg);
+    lcd().drawRoundRect(186,112,908,496,20,rule);
+    lcd().fillRoundRect(206,132,868,64,12,buttonBg);
+    label(232,148,"受信状態の詳細",ink,32);
+    label(832,156,"タップで閉じる",muted,20);
+    constexpr int rowY[]={222,258,294,330,366,402,438,474,510,546};
+    constexpr const char *rowTitle[]={"GPS","UART","最終UARTデータ","QZQSM 電文","QZQSM 状態",
+        "L1S 有効フレーム","MT43 / MT44","破棄フレーム","不正なQZQSM","本文の復号失敗"};
+    for (unsigned i=0;i<std::size(rowY);++i) label(240,rowY[i],rowTitle[i],muted,24);
+    drawReceiverDetailsValues(now);
 }
 
 struct MapRange { const char *name; double lat,lon,height; };
@@ -978,6 +994,22 @@ void mapPoint(double latitude, double longitude, int &x, int &y) {
     const double scale=622.0/viewport.height;
     x=366+mapShiftX+int(std::lround((mapLongitude(longitude)-mapLongitude(viewport.lon))*scale*mapAspect));
     y=385-int(std::lround((latitude-viewport.lat)*scale));
+}
+
+void toggleMapZoom(int x,int y) {
+    if (mapZoomed) {
+        mapZoomed=false;
+    } else {
+        const double scale=622.0/viewport.height;
+        mapZoomLatitude=viewport.lat+(385.0-y)/scale;
+        mapZoomLongitude=mapLongitude(viewport.lon)+(x-(366+mapShiftX))/(scale*mapAspect);
+        if (mapZoomLongitude>180) mapZoomLongitude-=360;
+        if (mapZoomLongitude< -180) mapZoomLongitude+=360;
+        mapZoomHeight=std::min(viewport.height,2.0);
+        mapZoomed=true;
+    }
+    mapFrameDirty=true;
+    markDirty(renderMap);
 }
 
 bool insideJapanMap(double latitude, double longitude) {
@@ -1255,7 +1287,7 @@ void drawJapanMap() {
         return {stroke,stroke};
     };
     if (combined.prefectures || !combined.details.empty()) {
-        MapShade shade;
+        static MapShade shade;
         auto paint=[&](uint32_t base,uint32_t stroke) {
             // Blend 20% of the outline color into the underlying land or sea.
             uint32_t tint=0;
@@ -1393,7 +1425,8 @@ void navigate(Move move) {
         case Move::previousPage: --page; break;
         case Move::nextPage: ++page; break;
     }
-    dirty=true;
+    mapFrameDirty=true;
+    markDirty(renderBody|renderMap);
 }
 
 void advanceReport() {
@@ -1407,7 +1440,36 @@ void drawReport() {
     const unsigned displayRows=pageRows();
     const int px=16;
     const int pw=fullWidth?1248:534;
-    if (!fullWidth) drawJapanMap();
+    if (!fullWidth) {
+        if (mapFrameAvailable) {
+            if (!mapFrameReady || mapFrameDirty) {
+                auto *destination=surface;
+                surface=&mapFrame;
+                lcd().fillScreen(mapFrameTransparent);
+                drawJapanMap();
+                surface=destination;
+                mapFrameReady=true;
+                mapFrameDirty=false;
+                mapFrameHeight=viewport.height;
+                mapFrameGpsValid=gpsFix;
+                if (gpsFix) {
+                    mapFrameGpsLatitude=gpsLatitude;
+                    mapFrameGpsLongitude=gpsLongitude;
+                }
+            }
+            mapFrame.pushSprite(surface,0,0,mapFrameTransparent);
+        } else {
+            drawJapanMap();
+            mapFrameReady=true;
+            mapFrameDirty=false;
+            mapFrameHeight=viewport.height;
+            mapFrameGpsValid=gpsFix;
+            if (gpsFix) {
+                mapFrameGpsLatitude=gpsLatitude;
+                mapFrameGpsLongitude=gpsLongitude;
+            }
+        }
+    }
     lcd().fillRoundRect(px,66,pw,638,16,panel);
     const unsigned groups=view().groupCount();
     if (!groups) {
@@ -1604,7 +1666,7 @@ void drawSettings() {
 
 void saveFilter() {
     preferences.putUShort("display",displayMask);
-    dirty=true;
+    markDirty();
 }
 } // namespace
 
@@ -1623,6 +1685,9 @@ void setup() {
     mapBackground.setPsram(true);
     mapBackground.setColorDepth(16);
     mapBackgroundAvailable=mapBackground.createSprite(700,638)!=nullptr;
+    mapFrame.setPsram(true);
+    mapFrame.setColorDepth(16);
+    mapFrameAvailable=mapFrame.createSprite(1280,720)!=nullptr;
     lcd().setTextWrap(false);
     gps.setRxBufferSize(8192);
     gps.begin(115200,SERIAL_8N1,54,53);
@@ -1647,7 +1712,11 @@ void setup() {
 }
 
 void loop() {
-    if (gpsFix && millis()-lastFix>=fixTimeout) { gpsFix=false; dirty=true; }
+    if (gpsFix && millis()-lastFix>=fixTimeout) {
+        gpsFix=false;
+        mapFrameDirty=true;
+        markDirty(renderStatus|renderMap);
+    }
     M5.update();
     auto touch=M5.Touch.getDetail();
     const int dx=touch.distanceX(),dy=touch.distanceY();
@@ -1657,25 +1726,33 @@ void loop() {
         touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
         touch.base_y>=66 && touch.base_y<704;
     if (dashboard && touch.isPressed()) lastTurn=millis();
+    if (dashboard && !receiverDetails && !fullWidthBody && touch.wasPressed() &&
+        touch.y>=74 && touch.y<696 && touch.x>=572 && touch.x<1256) {
+        toggleMapZoom(touch.x,touch.y);
+        tapActionPendingRelease=true;
+    }
     if (dashboard && !receiverDetails && touch.wasPressed() &&
         touch.y>=4 && touch.y<62 && touch.x>=1158 && touch.x<1272) {
         settingsMode=true;
-        settingsButtonPendingRelease=true;
-        dirty=true;
+        tapActionPendingRelease=true;
+        markDirty();
     }
-    if (settingsButtonPendingRelease && touch.wasReleased()) {
-        settingsButtonPendingRelease=false;
+    if (tapActionPendingRelease && touch.wasReleased()) {
+        tapActionPendingRelease=false;
     } else if (swipeArea && touch.wasReleased() &&
         (abs(dx)>=touchSwipeThreshold || abs(dy)>=touchSwipeThreshold)) {
         if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextGroup:Move::previousGroup);
         else if (abs(dy)*2>=abs(dx)*3) navigate(dy<0?Move::nextPage:Move::previousPage);
-    } else if (touch.wasReleased() &&
-               (!swipeArea || (abs(dx)<=touchTapSlop && abs(dy)<=touchTapSlop))) {
-        touch.x=touch.base_x;
-        touch.y=touch.base_y;
+    } else if (!tapActionPendingRelease &&
+               ((touch.wasPressed() && !swipeArea) ||
+                (touch.wasReleased() && (!swipeArea || (abs(dx)<=touchTapSlop && abs(dy)<=touchTapSlop))))) {
+        if (touch.wasReleased()) {
+            touch.x=touch.base_x;
+            touch.y=touch.base_y;
+        }
         if (receiverDetails) {
             receiverDetails=false;
-            dirty=true;
+            markDirty(renderDetails);
         } else if (settingsMode) {
             if (touch.y>=12 && touch.y<70 && touch.x>=190 && touch.x<360) {
                 if (!demo) demoReports.load();
@@ -1705,6 +1782,7 @@ void loop() {
             } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
                 includeRemoteIslands=!includeRemoteIslands;
                 preferences.putBool("mapIslands",includeRemoteIslands);
+                mapFrameDirty=true;
             } else if (touch.y>=626 && touch.y<696 && touch.x>=42 && touch.x<272) {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
@@ -1730,39 +1808,24 @@ void loop() {
                     saveFilter();
                 }
             }
-            dirty=true;
+            markDirty();
         } else if (touch.y<62 && touch.x>=278 && touch.x<902) {
             receiverDetails=true;
-            dirty=true;
+            markDirty(renderDetails);
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
             lastTurn=millis();
             if (demo) demo=false;
             else browsing=!browsing;
             selectReport(0);
-            dirty=true;
-        } else if (!fullWidthBody && touch.y>=74 && touch.y<696 &&
-                   touch.x>=572 && touch.x<1256) {
-            if (mapZoomed) {
-                mapZoomed=false;
-            } else {
-                const double scale=622.0/viewport.height;
-                mapZoomLatitude=viewport.lat+(385.0-touch.y)/scale;
-                mapZoomLongitude=mapLongitude(viewport.lon)+
-                    (touch.x-(366+mapShiftX))/(scale*mapAspect);
-                if (mapZoomLongitude>180) mapZoomLongitude-=360;
-                if (mapZoomLongitude< -180) mapZoomLongitude+=360;
-                mapZoomHeight=std::min(viewport.height,2.0);
-                mapZoomed=true;
-            }
-            dirty=true;
+            markDirty();
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
-            dirty=true;
+            markDirty();
         } else if (touch.y>=62 && (fullWidthBody || touch.x<564)) {
             advanceReport();
         }
+        if (touch.wasPressed()) tapActionPendingRelease=true;
     }
-    unsigned mt43Before = rx.mt43, mt44Before=rx.mt44;
     uint64_t previous=browsing && rx.count?rx.groupKey(selected):0;
     while (gps.available()) {
         int b=gps.read();
@@ -1771,7 +1834,7 @@ void loop() {
         lastByte=millis();
         const bool hadFix=gpsFix;
         clockByte(b);
-        if (gpsFix!=hadFix) dirty=true;
+        if (gpsFix!=hadFix) markDirty(renderStatus|renderMap);
         if (rx.feed(b,lastByte)) {
             const auto &incoming=rx.at(0);
             Serial.println(incoming.text.c_str());
@@ -1793,6 +1856,19 @@ void loop() {
             }
         }
     }
+    if (mapFrameReady) {
+        bool moved=mapFrameGpsValid!=gpsFix;
+        if (gpsFix && mapFrameGpsValid) {
+            const double scale=622.0/std::max(mapFrameHeight,0.25);
+            const double dx=(mapLongitude(gpsLongitude)-mapLongitude(mapFrameGpsLongitude))*scale*mapAspect;
+            const double dy=(gpsLatitude-mapFrameGpsLatitude)*scale;
+            moved=dx*dx+dy*dy>=1.0;
+        }
+        if (moved) {
+            mapFrameDirty=true;
+            if (!settingsMode) markDirty(renderStatus|renderMap);
+        }
+    }
     uint32_t now=millis();
     updateAlarm(now);
     if (now-lastExpiry>=1000) {
@@ -1802,7 +1878,11 @@ void loop() {
     }
     const unsigned seconds=intervals[intervalIndex];
     if (!settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
-        if ((page+1)*pageRows()<lines.size()) { ++page; dirty=true; }
+        if ((page+1)*pageRows()<lines.size()) {
+            ++page;
+            mapFrameDirty=true;
+            markDirty(renderBody|renderMap);
+        }
         else {
             const unsigned groups=view().groupCount();
             unsigned next=(selected+1)%groups;
@@ -1811,9 +1891,8 @@ void loop() {
         }
         lastTurn=now;
     }
-    if (!settingsMode && (rx.mt43!=mt43Before || rx.mt44!=mt44Before)) dirty=true;
     if ((!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
-    if (dirty || (!settingsMode && now-lastDraw>=1000)) {
+    if (dirty) {
         lcd().fillScreen(bg);
         if (settingsMode) drawSettings();
         else {
@@ -1821,8 +1900,33 @@ void loop() {
             drawReport();
             if (receiverDetails) drawReceiverDetails(now);
         }
-        if (surface==&canvas) canvas.pushSprite(0,0);
+        if (surface==&canvas) {
+            if (settingsMode || dirtyRegions==renderAll) canvas.pushSprite(0,0);
+            else {
+                auto pushRegion=[](int x,int y,int width,int height) {
+                    M5.Display.setClipRect(x,y,width,height);
+                    canvas.pushSprite(&M5.Display,0,0);
+                    M5.Display.clearClipRect();
+                };
+                if (dirtyRegions&renderStatus) pushRegion(0,0,1280,66);
+                const bool fullWidth=isNankaiGroup(selected);
+                if (dirtyRegions&renderBody)
+                    pushRegion(16,66,fullWidth?1248:534,638);
+                if ((dirtyRegions&renderMap) && !fullWidth)
+                    pushRegion(564,66,700,638);
+                if (dirtyRegions&renderDetails) pushRegion(186,112,908,496);
+            }
+        }
         dirty=false;
+        dirtyRegions=0;
+        lastDraw=now;
+    } else if (!settingsMode && now-lastDraw>=1000) {
+        // Keep the clock and receiver status current without redrawing the expensive map.
+        auto *destination=surface;
+        surface=&M5.Display;
+        statusBar(now);
+        if (receiverDetails) drawReceiverDetailsValues(now);
+        surface=destination;
         lastDraw=now;
     }
     delay(4);
