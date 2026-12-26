@@ -354,6 +354,24 @@ protected:
     std::vector<Report> history;
     unsigned historyCapacity;
     unsigned head=0;
+    void invalidateGroups() { groupsValid=false; }
+private:
+    struct Group { uint64_t key; std::vector<unsigned> members; };
+    mutable bool groupsValid=false;
+    mutable std::vector<Group> groups;
+
+    void indexGroups() const {
+        if (groupsValid) return;
+        groups.clear();
+        for (unsigned i=0;i<count;++i) {
+            const auto key=at(i).groupKey;
+            const auto group=std::find_if(groups.begin(),groups.end(),
+                [&](const auto &item){ return item.key==key; });
+            if (group==groups.end()) groups.push_back({key,{i}});
+            else group->members.push_back(i);
+        }
+        groupsValid=true;
+    }
 public:
     explicit ReportList(unsigned capacity=DEFAULT_HISTORY_CAPACITY):history(capacity),historyCapacity(capacity) {}
     unsigned count=0;
@@ -366,60 +384,51 @@ public:
     }
 
     unsigned groupCount() const {
-        unsigned groups=0;
-        for (unsigned i=0;i<count;++i) {
-            bool seenKey=false;
-            for (unsigned earlier=0;earlier<i;++earlier)
-                if (at(earlier).groupKey==at(i).groupKey) { seenKey=true; break; }
-            if (!seenKey) ++groups;
-        }
-        return groups;
+        indexGroups();
+        return groups.size();
     }
 
     uint64_t groupKey(unsigned groupIndex) const {
-        for (unsigned i=0;i<count;++i) {
-            bool seenKey=false;
-            for (unsigned earlier=0;earlier<i;++earlier)
-                if (at(earlier).groupKey==at(i).groupKey) { seenKey=true; break; }
-            if (!seenKey && groupIndex--==0) return at(i).groupKey;
-        }
-        return 0;
+        indexGroups();
+        return groupIndex<groups.size()?groups[groupIndex].key:0;
     }
 
     unsigned groupSize(unsigned groupIndex) const {
-        const uint64_t key=groupKey(groupIndex);
-        unsigned size=0;
-        for (unsigned i=0;i<count;++i) size+=at(i).groupKey==key;
-        return size;
+        indexGroups();
+        return groupIndex<groups.size()?groups[groupIndex].members.size():0;
     }
 
-    const Report &groupMember(unsigned groupIndex, unsigned memberIndex) const {
-        const uint64_t key=groupKey(groupIndex);
-        for (unsigned i=0;i<count;++i)
-            if (at(i).groupKey==key && memberIndex--==0) return at(i);
+    const Report &groupMember(unsigned groupIndex,unsigned memberIndex) const {
+        indexGroups();
+        if (groupIndex<groups.size() && memberIndex<groups[groupIndex].members.size())
+            return at(groups[groupIndex].members[memberIndex]);
         return history[head];
     }
 
     unsigned groupRepeats(unsigned groupIndex) const {
-        const uint64_t key=groupKey(groupIndex);
+        indexGroups();
         unsigned total=0;
-        for (unsigned i=0;i<count;++i) if (at(i).groupKey==key) total+=at(i).repeats;
+        if (groupIndex<groups.size())
+            for (unsigned i:groups[groupIndex].members) total+=at(i).repeats;
         return total;
     }
 
     unsigned groupCoordinateCount(unsigned groupIndex) const {
-        const uint64_t key=groupKey(groupIndex);
+        indexGroups();
         unsigned total=0;
-        for (unsigned i=0;i<count;++i) total+=at(i).groupKey==key && at(i).map.hasCoordinate;
+        if (groupIndex<groups.size())
+            for (unsigned i:groups[groupIndex].members) total+=at(i).map.hasCoordinate;
         return total;
     }
 
     MapOverlay groupMap(unsigned groupIndex,bool excludeRegional=false) const {
-        const uint64_t key=groupKey(groupIndex);
+        indexGroups();
         MapOverlay combined;
-        for (unsigned i=0;i<count;++i) {
-            const auto &map=at(i).map;
-            if (at(i).groupKey!=key || (excludeRegional && !at(i).dcx && (at(i).hazard==14 || at(i).hazard==10))) continue;
+        if (groupIndex>=groups.size()) return combined;
+        for (unsigned i:groups[groupIndex].members) {
+            const auto &r=at(i);
+            const auto &map=r.map;
+            if (excludeRegional && !r.dcx && (r.hazard==14 || r.hazard==10)) continue;
             combined.prefectures|=map.prefectures;
             combined.ellipses.insert(combined.ellipses.end(),map.ellipses.begin(),map.ellipses.end());
             for (unsigned p=1;p<=47;++p)
@@ -452,6 +461,7 @@ public:
             if (kept!=i) history[(head+kept)%historyCapacity]=std::move(r);
             ++kept;
         }
+        if (count!=kept) invalidateGroups();
         count=kept;
     }
 
@@ -491,6 +501,7 @@ class Receiver : public ReportList {
             ++failed;
             return false;
         }
+        invalidateGroups();
         head=(head+historyCapacity-1)%historyCapacity;
         if (count<historyCapacity) ++count;
         auto &report=history[head];
@@ -561,6 +572,7 @@ public:
             ++failed;
             return false;
         }
+        invalidateGroups();
         head = (head + historyCapacity - 1) % historyCapacity;
         if (count < historyCapacity) ++count;
         auto &report = history[head];

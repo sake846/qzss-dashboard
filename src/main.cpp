@@ -7,6 +7,7 @@
 #include <cstring>
 #include <sys/time.h>
 #include <vector>
+#include <functional>
 #include "LiveReports.h"
 #include "DemoReports.h"
 #include "RegionalDisplay.h"
@@ -117,6 +118,9 @@ auto &warnings=selectedLayout.warnings;
 auto &issue=selectedLayout.issue;
 std::vector<unsigned> reportPageOffsets;
 const ReportList *pageCountSource=nullptr;
+bool pageCountsDirty=true;
+struct CachedPageCount { uint64_t key,signature; unsigned pages; };
+std::vector<CachedPageCount> pageCounts;
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
 constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
@@ -1108,37 +1112,49 @@ void selectReport(unsigned index) {
     page=0;
     mapFrameDirty=true;
     const auto &reports=view();
-    if (pageCountSource!=&reports) {
-        // Group in the same order as ReportList, and run the real text layout
-        // so wrapping and continuation headings count toward the total.
-        std::vector<uint64_t> keys;
-        std::vector<std::vector<const Report *>> groups;
-        for (unsigned i=0;i<reports.count;++i) {
-            const auto &report=reports.at(i);
-            auto found=std::find(keys.begin(),keys.end(),report.groupKey);
-            const auto group=found-keys.begin();
-            if (found==keys.end()) {
-                keys.push_back(report.groupKey);
-                groups.emplace_back();
-            }
-            groups[group].push_back(&report);
-        }
+    auto membersOf=[&](unsigned group,std::vector<const Report *> &members) {
+        members.clear();
+        const auto count=reports.groupSize(group);
+        for (unsigned i=0;i<count;++i)
+            members.push_back(&reports.groupMember(group,i));
+    };
+    std::vector<const Report *> members;
+    membersOf(selected,members);
+    const unsigned selectedPages=layoutReport(members,selectedLayout);
+    if (pageCountSource!=&reports || pageCountsDirty) {
+        if (pageCountSource!=&reports) pageCounts.clear();
+        auto previous=std::move(pageCounts);
+        pageCounts.clear();
         reportPageOffsets.assign(1,0);
         ReportLayout scratch;
-        for (unsigned i=0;i<groups.size();++i) {
-            const unsigned pages=layoutReport(groups[i],i==selected?selectedLayout:scratch);
+        const auto groupCount=reports.groupCount();
+        for (unsigned i=0;i<groupCount;++i) {
+            membersOf(i,members);
+            uint64_t signature=members.size();
+            for (const auto *r:members) {
+                const auto combine=[&](uint64_t value) {
+                    signature^=value+0x9e3779b97f4a7c15ULL+(signature<<6)+(signature>>2);
+                };
+                combine(r->id);
+                // A live report can be shortened by expiry without changing its ID.
+                combine(std::hash<std::string>{}(r->text));
+            }
+            const auto key=reports.groupKey(i);
+            const auto found=std::find_if(previous.begin(),previous.end(),[&](const auto &item) {
+                return item.key==key && item.signature==signature;
+            });
+            const unsigned pages=i==selected?selectedPages:
+                found!=previous.end()?found->pages:layoutReport(members,scratch);
+            pageCounts.push_back({key,signature,pages});
             reportPageOffsets.push_back(reportPageOffsets.back()+pages);
         }
-        if (selected>=groups.size()) layoutReport({},selectedLayout);
         pageCountSource=&reports;
-    } else {
-        std::vector<const Report *> members;
-        if (reports.count) {
-            const auto key=reports.groupKey(selected);
-            for (unsigned i=0;i<reports.count;++i)
-                if (reports.at(i).groupKey==key) members.push_back(&reports.at(i));
-        }
-        layoutReport(members,selectedLayout);
+        pageCountsDirty=false;
+    } else if (selected<pageCounts.size() && selectedPages!=pageCounts[selected].pages) {
+        const auto oldPages=pageCounts[selected].pages;
+        pageCounts[selected].pages=selectedPages;
+        for (unsigned i=selected+1;i<reportPageOffsets.size();++i)
+            reportPageOffsets[i]=reportPageOffsets[i]-oldPages+selectedPages;
     }
     markDirty(drawnReportFullWidth==isNankaiGroup(selected) ? (renderBody|renderMap) : renderAll);
 }
@@ -1147,7 +1163,7 @@ void refreshLive(bool focusNew) {
     uint64_t key=visible.count && !browsing && !demo?visible.groupKey(selected):0;
     const unsigned oldPage=page;
     const uint32_t oldTurn=lastTurn;
-    if (pageCountSource==&visible) pageCountSource=nullptr;
+    if (pageCountSource==&visible) pageCountsDirty=true;
     visible=live;
     visible.setDisplayMask(displayMask);
     if (demo) {
@@ -2501,7 +2517,7 @@ void loop() {
         } else if (settingsMode) {
             if (touch.y>=12 && touch.y<70 && touch.x>=190 && touch.x<360) {
                 if (!demo) {
-                    if (pageCountSource==&demoReports) pageCountSource=nullptr;
+                    if (pageCountSource==&demoReports) pageCountsDirty=true;
                     demoReports.load();
                 }
                 refreshLive(false);
@@ -2600,7 +2616,7 @@ void loop() {
             }
         }
         if (newReport) {
-            if (pageCountSource==&rx) pageCountSource=nullptr;
+            if (pageCountSource==&rx) pageCountsDirty=true;
             const auto &incoming=rx.at(0);
             Serial.println(incoming.text.c_str());
             if (live.add(incoming,lastByte,rx)) {

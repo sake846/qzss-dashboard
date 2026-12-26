@@ -154,11 +154,13 @@ public:
             ++n;
         }
         changed|=n!=count;
+        if (n!=count) invalidateGroups();
         count=n;
         return changed;
     }
 
     bool add(Report r,uint32_t now,const ReportList &archive) {
+        invalidateGroups();
         const auto utc=QzssDcr::receiverTime();
         if (r.dcx) {
             unsigned n=0;

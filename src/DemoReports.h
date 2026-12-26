@@ -17,6 +17,7 @@ public:
         date.tm_mon=0;
         date.tm_mday=28;
         const auto reference=QzssDcr::utcEpoch(&date);
+        invalidateGroups();
         count=0;
         bool trainingOnly=true;
         auto consume=[&](const char *const *lines,std::size_t lineCount) {
@@ -47,6 +48,9 @@ public:
                  !decoder->badNmea && !decoder->badFrame && !decoder->failed &&
                  count==19+std::size(demoDcxSentences) &&
                  groupCount()==13+std::size(demoDcxSentences);
-        if (!verified) count=0;
+        if (!verified) {
+            count=0;
+            invalidateGroups();
+        }
     }
 };
