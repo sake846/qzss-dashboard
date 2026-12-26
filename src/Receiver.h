@@ -137,8 +137,9 @@ inline void addRegionCode(MapOverlay &overlay, Code table, uint64_t code) {
     }
     if (table==Code::FloodForecastRegion) {
         ++overlay.regionCount;
-        const unsigned prefecture=static_cast<unsigned>(code/10000000000ULL);
-        if (prefecture>=1 && prefecture<=47) addPrefecture(overlay,prefecture);
+        const char *name=QzssDcrCodeTables::lookup(table,code,nullptr,0);
+        const uint64_t prefectures=name?prefecturesForName(name):0;
+        if (prefectures) overlay.prefectures|=prefectures;
         else ++overlay.regionsOutsideJapan;
         return;
     }

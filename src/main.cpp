@@ -15,6 +15,7 @@
 #include "MapFit.h"
 #include "MapShade.h"
 #include "JmaPrefectureBoundaries.h"
+#include "FloodRiverData.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -178,7 +179,10 @@ uint32_t reportColor(const Report &r,unsigned prefecture=0) {
         uint32_t color=0;
         for (unsigned i=0;i<3;++i) {
             const auto river=QzssDcr::getBits64(f,57+44*i,40);
-            if (!river || (prefecture && river/10000000000ULL!=prefecture)) continue;
+            if (!river) continue;
+            const char *name=QzssDcrCodeTables::lookup(QzssDcrCodeTables::Id::FloodForecastRegion,river,nullptr,0);
+            const uint64_t riverPrefectures=name?MapOverlayBuilder::prefecturesForName(name):0;
+            if (prefecture && !(riverPrefectures&(uint64_t{1}<<(prefecture-1)))) continue;
             color=strongerColor(color,floodColor(getBits(f,53+44*i,4)));
         }
         if (color) return color;
@@ -327,7 +331,7 @@ bool urgent(const Report &r) {
             if (code>=1 && code<=6 && region && localTarget(r,region)) return true;
         }
         break;
-    case 11: return false; // No river warning polygons in the offline map.
+    case 11: return false; // River centerlines do not define the affected flood area.
     case 14:
         for (unsigned i=0;i<8;++i) {
             const auto region=getBits(f,58+19*i,14);
@@ -1012,6 +1016,36 @@ void toggleMapZoom(int x,int y) {
     markDirty(renderMap);
 }
 
+void drawFloodRiverLines() {
+    for (unsigned member=0;member<view().groupSize(selected);++member) {
+        const auto &report=view().groupMember(selected,member);
+        if (report.dcx || report.hazard!=11 || !report.frame) continue;
+        for (unsigned i=0;i<3;++i) {
+            const auto region=QzssDcr::getBits64(report.frame,57+44*i,40);
+            if (!region) continue;
+            const uint64_t riverCode=region/100;
+            const auto color=useTrainingColors(report)?muted:floodColor(QzssDcr::getBits(report.frame,53+44*i,4));
+            auto path=std::lower_bound(std::begin(FloodRiverData::paths),std::end(FloodRiverData::paths),riverCode,
+                [](const FloodRiverData::Path &candidate,uint64_t code){return candidate.riverCode<code;});
+            for (;path!=std::end(FloodRiverData::paths) && path->riverCode==riverCode;++path) {
+                int32_t longitude=path->longitude,latitude=path->latitude;
+                int previousX,previousY;
+                mapPoint(latitude*0.0001,longitude*0.0001,previousX,previousY);
+                for (unsigned point=1;point<path->count;++point) {
+                    const auto &delta=FloodRiverData::deltas[path->start+point-1];
+                    longitude+=delta.longitude;
+                    latitude+=delta.latitude;
+                    int x,y;
+                    mapPoint(latitude*0.0001,longitude*0.0001,x,y);
+                    lcd().drawLine(previousX,previousY,x,y,color);
+                    lcd().drawLine(previousX+1,previousY,x+1,y,color);
+                    previousX=x; previousY=y;
+                }
+            }
+        }
+    }
+}
+
 bool insideJapanMap(double latitude, double longitude) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
@@ -1342,6 +1376,7 @@ void drawJapanMap() {
             lcd().drawLine(x1,y1,x2,y2,selectedRegion?prefectureStroke(ring.prefecture-1):mapPrefecture);
         }
     }
+    drawFloodRiverLines();
     for (auto area:combined.details) {
         const auto stroke=detailColorsFor(area).stroke;
         int px=0,py=0;
