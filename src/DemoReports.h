@@ -5,7 +5,7 @@
 
 class DemoReports : public ReportList {
 public:
-    unsigned validFrames=0;
+    unsigned mt43Frames=0, mt44Frames=0;
     bool verified=false;
 
     void load() {
@@ -18,25 +18,33 @@ public:
         const auto reference=QzssDcr::utcEpoch(&date);
         count=0;
         bool trainingOnly=true;
-        for (const char *line:demoSentences) {
-            for (const char *c=line;*c;++c) {
-                if (!decoder->feed(*c,0,reference)) continue;
-                const auto &item=decoder->at(0);
-                if (!item.training || count>=HISTORY_CAPACITY) {
-                    trainingOnly=false;
-                    continue;
+        auto consume=[&](const char *const *lines,std::size_t lineCount) {
+            for (std::size_t lineIndex=0;lineIndex<lineCount;++lineIndex) {
+                const char *line=lines[lineIndex];
+                for (const char *c=line;*c;++c) {
+                    if (!decoder->feed(*c,0,reference)) continue;
+                    const auto &item=decoder->at(0);
+                    if (!item.training || count>=HISTORY_CAPACITY) {
+                        trainingOnly=false;
+                        continue;
+                    }
+                    auto &r=history[count++];
+                    r=item;
+                    // Present simultaneous DCR hazards separately while keeping DCR and DCX apart.
+                    r.groupKey=item.dcx?((uint64_t{1}<<63)|item.groupKey):
+                        ((item.groupKey<<4)|item.hazard);
+                    r.received=0;
                 }
-                auto &r=history[count++];
-                r=item;
-                // Present simultaneous hazards separately, retaining their multipart groups.
-                r.groupKey=(item.groupKey<<4)|item.hazard;
-                r.received=0;
             }
-        }
-        validFrames=decoder->mt43;
-        verified=trainingOnly && validFrames==std::size(demoSentences) &&
+        };
+        consume(demoSentences,std::size(demoSentences));
+        consume(demoDcxSentences,std::size(demoDcxSentences));
+        mt43Frames=decoder->mt43;
+        mt44Frames=decoder->mt44;
+        verified=trainingOnly && mt43Frames==std::size(demoSentences) &&
+                 mt44Frames==std::size(demoDcxSentences) &&
                  !decoder->badNmea && !decoder->badFrame && !decoder->failed &&
-                 count==19 && groupCount()==13;
+                 count==22 && groupCount()==16;
         if (!verified) count=0;
     }
 };

@@ -776,7 +776,7 @@ void refreshLive(bool focusNew) {
 void statusBar(uint32_t now) {
     if (demo) {
         lcd().fillRoundRect(16,8,1028,48,10,amber);
-        label(34,20,"デモ  |  みちびき試験配信  2026/12/24",bg,24);
+        label(34,20,"デモ  |  DCR・DCX 公式試験配信データ",bg,24);
         label(696,22,"実際の災害情報ではありません",bg,20);
         lcd().fillRoundRect(1058,8,98,48,10,buttonBg);
         centered(1058,22,98,"デモ終了",ink,20);
@@ -1530,8 +1530,8 @@ void drawReport() {
         char stamp[24]="未同期";
         if (r.received) strftime(stamp,sizeof stamp,"%H:%M:%S",localtime(&r.received));
         if (demo)
-            snprintf(s,sizeof s,"デモ %u/%u   MT43 %u/%u  CRC OK",selected+1,groups,
-                     demoReports.validFrames,unsigned(std::size(demoSentences)));
+            snprintf(s,sizeof s,"デモ %u/%u   MT43 %u / MT44 %u   CRC OK",selected+1,groups,
+                     demoReports.mt43Frames,demoReports.mt44Frames);
         else if (browsing)
             snprintf(s,sizeof s,"履歴 %u/%u  J%02u  %s (%u回)",
                      selected+1,groups,r.sv,stamp,rx.groupRepeats(selected));
