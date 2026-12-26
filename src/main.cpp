@@ -816,11 +816,11 @@ void drawReceiverStatus(uint32_t now,bool force) {
         label(dotX+11,22,text,color,20);
     };
     if (force || previousGps!=static_cast<int>(gpsFix)) {
-        metric(282,140,292,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
+        metric(340,140,350,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
         if (!force) previousGps=static_cast<int>(gpsFix);
     }
     if (force || previousL1s!=static_cast<int>(l1s)) {
-        metric(422,150,432,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
+        metric(480,150,490,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
         if (!force) previousL1s=static_cast<int>(l1s);
     }
 }
@@ -832,8 +832,8 @@ void drawStatusClock(bool force) {
     if (synced) strftime(value,sizeof value,"%H:%M:%S",localtime(&t));
     else strlcpy(value,"時刻待機",sizeof value);
     if (!force && !strcmp(value,previous)) return;
-    lcd().fillRect(626,12,126,40,panel);
-    centered(626,22,126,value,ink,20);
+    lcd().fillRect(646,12,126,40,panel);
+    centered(646,22,126,value,ink,20);
     if (!force) strlcpy(previous,value,sizeof previous);
 }
 
@@ -848,14 +848,17 @@ void drawBatteryStatus(bool force) {
     const int level=connected?static_cast<int>(std::clamp<std::int32_t>(M5.Power.getBatteryLevel(),0,100)):-1;
     const bool charging=connected && M5.Power.isCharging();
     if (!force && previousShown==connected && previousLevel==level && previousCharging==charging) return;
-    constexpr int batteryX=820,batteryY=24;
-    lcd().fillRect(812,12,42,40,panel);
+    constexpr int batteryX=806,batteryY=24;
+    lcd().fillRect(798,12,96,40,panel);
     if (connected) {
         const uint32_t color=charging?green:(level<=20?amber:muted);
         lcd().drawRoundRect(batteryX,batteryY,21,16,3,color);
         lcd().fillRoundRect(batteryX+21,batteryY+5,3,6,2,color);
         const int fillWidth=level*15/100;
         if (fillWidth) lcd().fillRoundRect(batteryX+3,batteryY+3,fillWidth,10,2,color);
+        char percentage[8];
+        snprintf(percentage,sizeof percentage,"%d%%",level);
+        label(batteryX+31,22,percentage,color,18);
         if (charging) {
             lcd().drawLine(batteryX+12,batteryY+3,batteryX+8,batteryY+9,amber);
             lcd().drawLine(batteryX+8,batteryY+9,batteryX+12,batteryY+9,amber);
@@ -881,10 +884,21 @@ void statusBar(uint32_t now) {
         return;
     }
     lcd().fillRoundRect(16,14,34,34,8,green);
-    for (int i=0;i<4;++i) lcd().fillRoundRect(22+i*6,34-i*4,4,7+i*4,1,bg);
-    label(60,20,"みちびき 災危通報",ink,24);
+    lcd().fillRoundRect(18,27,8,8,1,bg);
+    lcd().fillRoundRect(27,26,10,10,2,bg);
+    lcd().fillRoundRect(39,27,8,8,1,bg);
+    lcd().drawFastVLine(21,28,6,green);
+    lcd().drawFastVLine(23,28,6,green);
+    lcd().drawFastVLine(41,28,6,green);
+    lcd().drawFastVLine(43,28,6,green);
+    lcd().drawFastHLine(25,30,3,bg);
+    lcd().drawFastHLine(37,30,3,bg);
+    lcd().drawLine(35,27,40,22,bg);
+    lcd().drawCircle(42,20,3,bg);
+    label(62,20,"みちびき",ink,24);
+    label(170,20,"災危通報",ink,24);
 
-    lcd().fillRoundRect(278,12,638,40,10,panel);
+    lcd().fillRoundRect(324,12,580,40,10,panel);
     drawReceiverStatus(now,true);
     lcd().fillRoundRect(930,8,116,48,10,buttonBg);
     centered(930,22,116,"受信詳細",infoBlue,18);
