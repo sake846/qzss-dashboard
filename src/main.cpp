@@ -2619,6 +2619,11 @@ void loop() {
                 if (receiverDetails || (dirtyRegions&renderDetails)) pushRegion(186,112,908,496);
             }
         }
+        static bool firstFrame=true;
+        if (firstFrame) {
+            Serial.println("[qzss] dashboard ready");
+            firstFrame=false;
+        }
         dirty=false;
         dirtyRegions=0;
         lastDraw=now;
