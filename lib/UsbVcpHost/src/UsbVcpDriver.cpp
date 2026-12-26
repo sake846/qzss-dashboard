@@ -10,6 +10,8 @@
 
 using namespace esp_usb;
 
+std::atomic<UsbVcpDriver*> UsbVcpDriver::instance_{nullptr};
+
 UsbVcpDriver::UsbVcpDriver() {
     txRingBuffer_=xRingbufferCreateStatic(sizeof(txBuffer_),RINGBUF_TYPE_BYTEBUF,txBuffer_,&txRingBufferData_);
     rxRingBuffer_=xRingbufferCreateStatic(sizeof(rxBuffer_),RINGBUF_TYPE_BYTEBUF,rxBuffer_,&rxRingBufferData_);
@@ -38,9 +40,16 @@ bool UsbVcpDriver::begin(uint32_t baud,uint8_t stopBits,uint8_t parity,uint8_t d
     xSemaphoreGive(disconnected_);
 
     hostConfig_.skip_phy_setup=false;
+    hostConfig_.root_port_unpowered=true;
     hostConfig_.intr_flags=ESP_INTR_FLAG_LEVEL1;
+#if CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK
+    // This host library requires an explicit accept when filtering is enabled.
+    // Leave the configuration selected by the USB host library in place.
+    hostConfig_.enum_filter_cb=[](const usb_device_desc_t *,uint8_t *) { return true; };
+#endif
     // Tab5's USB-A jack is wired to ESP32-P4 USB-OTG peripheral 0 (high speed).
     hostConfig_.peripheral_map=1u;
+    instance_.store(this,std::memory_order_release);
     const esp_err_t hostError=usb_host_install(&hostConfig_);
     if (hostError!=ESP_OK) {
         ESP_LOGE("UsbVcpHost","USB host install failed: %s",esp_err_to_name(hostError));
@@ -62,6 +71,7 @@ bool UsbVcpDriver::begin(uint32_t baud,uint8_t stopBits,uint8_t parity,uint8_t d
     VCP::register_driver<FT23x>();
     VCP::register_driver<CP210x>();
     VCP::register_driver<CH34x>();
+    VCP::register_driver<PL2303G>();
 
     setupDone_=true;
     if (xTaskCreate(serialTask,"usb_gnss",4096,this,5,&serialTask_)!=pdPASS) {
@@ -73,6 +83,21 @@ bool UsbVcpDriver::begin(uint32_t baud,uint8_t stopBits,uint8_t parity,uint8_t d
 
 void UsbVcpDriver::setBaudRate(uint32_t baud) {
     if (baud) requestedBaud_.store(baud,std::memory_order_release);
+}
+
+bool UsbVcpDriver::powerRootPort() {
+    return setupDone_ && usb_host_lib_set_root_port_power(true)==ESP_OK;
+}
+
+int UsbVcpDriver::deviceCount() const {
+    usb_host_lib_info_t info{};
+    return setupDone_ && usb_host_lib_info(&info)==ESP_OK ? info.num_devices : -1;
+}
+
+bool UsbVcpDriver::hasConfiguredDevice() const {
+    uint8_t address=0;
+    int count=0;
+    return setupDone_ && usb_host_device_addr_list_fill(1,&address,&count)==ESP_OK && count>0;
 }
 
 std::size_t UsbVcpDriver::available() const {
@@ -113,6 +138,7 @@ std::size_t UsbVcpDriver::write(const uint8_t *data,std::size_t size) {
 bool UsbVcpDriver::handleRx(const uint8_t *data,size_t size,void *argument) {
     auto *self=static_cast<UsbVcpDriver*>(argument);
     if (!size) return true;
+    self->receivedBytes_.fetch_add(static_cast<uint32_t>(size),std::memory_order_relaxed);
     if (xRingbufferSend(self->rxRingBuffer_,data,size,0)!=pdTRUE) {
         ESP_LOGW("UsbVcpHost","USB GNSS receive buffer full; bytes dropped");
     }
@@ -120,9 +146,15 @@ bool UsbVcpDriver::handleRx(const uint8_t *data,size_t size,void *argument) {
 }
 
 void UsbVcpDriver::handleNewDevice(usb_device_handle_t device) {
+    auto *self=instance_.load(std::memory_order_acquire);
     const usb_device_desc_t *descriptor=nullptr;
     const esp_err_t error=usb_host_get_device_descriptor(device,&descriptor);
     if (error==ESP_OK && descriptor) {
+        if (self) {
+            if (self->deviceVid()==descriptor->idVendor && self->devicePid()==descriptor->idProduct) return;
+            self->deviceVid_.store(descriptor->idVendor,std::memory_order_release);
+            self->devicePid_.store(descriptor->idProduct,std::memory_order_release);
+        }
         ESP_LOGI("UsbVcpHost","USB device detected VID:PID=%04x:%04x",
                  descriptor->idVendor,descriptor->idProduct);
     } else {
@@ -132,7 +164,9 @@ void UsbVcpDriver::handleNewDevice(usb_device_handle_t device) {
 
 void UsbVcpDriver::handleEvent(const cdc_acm_host_dev_event_data_t *event,void *argument) {
     if (event->type==CDC_ACM_HOST_DEVICE_DISCONNECTED) {
-        xSemaphoreGive(static_cast<UsbVcpDriver*>(argument)->disconnected_);
+        auto *self=static_cast<UsbVcpDriver*>(argument);
+        self->connected_.store(false,std::memory_order_release);
+        xSemaphoreGive(self->disconnected_);
     }
 }
 
@@ -153,6 +187,10 @@ void UsbVcpDriver::usbLibraryTask(void *argument) {
 void UsbVcpDriver::serialTask(void *argument) {
     auto *self=static_cast<UsbVcpDriver*>(argument);
     while (true) {
+        if (!self->hasConfiguredDevice()) {
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
         const cdc_acm_host_device_config_t config={
             .connection_timeout_ms=20,
             .out_buffer_size=512,
@@ -187,10 +225,13 @@ void UsbVcpDriver::serialTask(void *argument) {
             error=self->fallbackCdc_?cdc_acm_host_set_control_line_state(cdcDevice,true,true):vcp->set_control_line_state(true,true);
         }
         if (error!=ESP_OK && error!=ESP_ERR_NOT_SUPPORTED) {
+            ESP_LOGW("UsbVcpHost","USB serial configuration failed: %s",esp_err_to_name(error));
+            self->connected_.store(false,std::memory_order_release);
             if (self->fallbackCdc_) cdc_acm_host_close(cdcDevice);
             vTaskDelay(pdMS_TO_TICKS(250));
             continue;
         }
+        self->connected_.store(true,std::memory_order_release);
 
         while (xSemaphoreTake(self->disconnected_,0)!=pdTRUE) {
             const uint32_t requestedBaud=self->requestedBaud_.load(std::memory_order_acquire);
@@ -205,6 +246,7 @@ void UsbVcpDriver::serialTask(void *argument) {
                 vRingbufferReturnItem(self->txRingBuffer_,data);
             }
         }
+        self->connected_.store(false,std::memory_order_release);
         if (self->fallbackCdc_) cdc_acm_host_close(cdcDevice);
         vTaskDelay(pdMS_TO_TICKS(100));
     }

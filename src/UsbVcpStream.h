@@ -15,6 +15,14 @@ public:
         return started_;
     }
 
+    bool connected() const { return driver_.connected(); }
+    bool powerRootPort() { return driver_.powerRootPort(); }
+    int deviceCount() const { return driver_.deviceCount(); }
+    bool hasConfiguredDevice() const { return driver_.hasConfiguredDevice(); }
+    uint16_t deviceVid() const { return driver_.deviceVid(); }
+    uint16_t devicePid() const { return driver_.devicePid(); }
+    uint32_t receivedBytes() const { return driver_.receivedBytes(); }
+
     int available() override {
         const std::size_t count=driver_.available()+(peeked_?1u:0u);
         return count>static_cast<std::size_t>(std::numeric_limits<int>::max())?std::numeric_limits<int>::max():static_cast<int>(count);

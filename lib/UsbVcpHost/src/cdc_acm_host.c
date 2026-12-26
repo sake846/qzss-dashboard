@@ -309,6 +309,14 @@ static esp_err_t cdc_acm_find_and_open_usb_device(uint16_t vid, uint16_t pid, in
             ESP_ERROR_CHECK(usb_host_get_device_descriptor(current_device, &device_desc));
             if ((vid == device_desc->idVendor || vid == CDC_HOST_ANY_VID) &&
                     (pid == device_desc->idProduct || pid == CDC_HOST_ANY_PID)) {
+                // The asynchronous notification may have been unable to open
+                // this address while the serial probe was using it.
+                CDC_ACM_ENTER_CRITICAL();
+                cdc_acm_new_dev_callback_t new_dev_cb = p_cdc_acm_obj->new_dev_cb;
+                CDC_ACM_EXIT_CRITICAL();
+                if (new_dev_cb) {
+                    new_dev_cb(current_device);
+                }
                 // Return path 2:
                 (*dev)->dev_hdl = current_device;
                 return ESP_OK;

@@ -47,6 +47,9 @@ GnssPort gnssPort=GnssPort::Grove;
 GnssModule gnssModule=GnssModule::Generic;
 GnssDcrInput::Parser gnssDcrParser;
 bool usbHostStarted=false;
+bool usbVbusEnabled=false;
+enum class UsbRecovery : uint8_t { Watching, PowerOff, Retried };
+UsbRecovery usbRecovery=UsbRecovery::Watching;
 bool gpsProbeActive=true, gpsReady=false;
 uint8_t gpsProbeRate=0;
 uint32_t gpsProbeStarted=0;
@@ -461,10 +464,10 @@ bool validNmeaSentence(const char *line, size_t length) {
     return sum==static_cast<uint8_t>((high<<4)|low);
 }
 
-constexpr uint32_t gpsProbeRates[]={115200,9600,38400,4800,57600};
+constexpr uint32_t gpsProbeRates[]={38400,115200,9600,4800,57600};
 
 void beginGpsProbe() {
-    // Probe the common NMEA UART rates cyclically; keep AT6668's usual 115200 first.
+    // Probe the common NMEA rates, starting with the SR3636LY's 38400-bps default.
     if (gpsReady) gps.end();
     gpsProbeActive=true;
     gpsReady=false;
@@ -1072,26 +1075,35 @@ void refreshLive(bool focusNew) {
 }
 
 void drawReceiverStatus(uint32_t now,bool force) {
-    static int previousGps=-1,previousL1s=-1,previousPort=-2;
+    static int previousGps=-1,previousL1s=-1,previousPort=-2,previousUsbState=-2;
+    static uint16_t previousVid=0,previousPid=0;
     const bool live=seen && now-lastByte<3500;
     const bool l1s=live && rx.valid && now-rx.lastValid<5000;
-    auto metric=[](int clearX,int clearWidth,int dotX,const char *text,uint32_t color) {
+    auto metric=[](int clearX,int clearWidth,int dotX,const char *text,uint32_t color,int fontSize) {
         lcd().fillRect(clearX,12,clearWidth,40,panel);
         lcd().fillCircle(dotX,32,4,color);
-        label(dotX+11,22,text,color,20);
+        label(dotX+11,22,text,color,fontSize);
     };
     if (force || previousGps!=static_cast<int>(gpsFix)) {
-        metric(340,140,350,gpsFix?"GPS 測位中":"GPS 測位待ち",gpsFix?green:amber);
+        metric(334,145,343,gpsFix?"GPS測位中":"GPS探索中",gpsFix?green:amber,20);
         if (!force) previousGps=static_cast<int>(gpsFix);
     }
     if (force || previousL1s!=static_cast<int>(l1s)) {
-        metric(480,150,490,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
+        metric(479,103,488,l1s?"L1S受信":"L1S待機",l1s?green:amber,20);
         if (!force) previousL1s=static_cast<int>(l1s);
     }
     const int port=gpsReady?(gnssPort==GnssPort::Usb?1:0):-1;
-    if (force || previousPort!=port) {
-        metric(640,250,650,port<0?"GPS 接続探索中":port?"GPS USB":"GPS PORT.A",port<0?amber:green);
+    const uint16_t vid=usbGps.deviceVid(),pid=usbGps.devicePid();
+    const bool usbSeen=usbHostStarted && usbGps.deviceCount()>0;
+    const int usbState=!usbHostStarted?-1:usbGps.connected()?2:usbSeen?1:0;
+    if (force || previousPort!=port || previousUsbState!=usbState || previousVid!=vid || previousPid!=pid) {
+        const char *connection=port>=0?(port?"GPS USB":"PORT.A"):
+            !usbHostStarted?"USB停止":usbGps.connected()?"USB接続":usbSeen?"USB検出":"USB検索";
+        metric(582,108,591,connection,port>=0 || usbGps.connected()?green:amber,20);
         previousPort=port;
+        previousUsbState=usbState;
+        previousVid=vid;
+        previousPid=pid;
     }
 }
 
@@ -1102,8 +1114,8 @@ void drawStatusClock(bool force) {
     if (synced) strftime(value,sizeof value,"%H:%M:%S",localtime(&t));
     else strlcpy(value,"時刻待機",sizeof value);
     if (!force && !strcmp(value,previous)) return;
-    lcd().fillRect(646,12,126,40,panel);
-    centered(646,22,126,value,ink,20);
+    lcd().fillRect(690,12,100,40,panel);
+    centered(690,22,100,value,ink,20);
     if (!force) strlcpy(previous,value,sizeof previous);
 }
 
@@ -1118,8 +1130,8 @@ void drawBatteryStatus(bool force) {
     const int level=connected?static_cast<int>(std::clamp<std::int32_t>(M5.Power.getBatteryLevel(),0,100)):-1;
     const bool charging=connected && M5.Power.isCharging();
     if (!force && previousShown==connected && previousLevel==level && previousCharging==charging) return;
-    constexpr int batteryX=806,batteryY=24;
-    lcd().fillRect(798,12,96,40,panel);
+    constexpr int batteryX=798,batteryY=24;
+    lcd().fillRect(790,12,104,40,panel);
     if (connected) {
         const uint32_t color=charging?green:(level<=20?amber:muted);
         lcd().drawRoundRect(batteryX,batteryY,21,16,3,color);
@@ -1201,7 +1213,32 @@ void drawReceiverDetailsValues(uint32_t now) {
     const char *moduleName=gnssModule==GnssModule::At6668?"AT6668":
                            gnssModule==GnssModule::UbloxM10?"u-blox M10":
                            gnssModule==GnssModule::Ag3335?"AG3335":gpsReady?"GNSS":"探索中";
-    snprintf(value,sizeof value,"%s / %s",moduleName,gnssPort==GnssPort::Usb?"USB-A":"PORT.A");
+    if (gpsReady) {
+        snprintf(value,sizeof value,"%s / %s",moduleName,gnssPort==GnssPort::Usb?"USB-A":"PORT.A");
+    } else if (usbRecovery==UsbRecovery::PowerOff) {
+        snprintf(value,sizeof value,"探索中 / USB-A再起動中");
+    } else if (!usbVbusEnabled) {
+        snprintf(value,sizeof value,"探索中 / USB-A給電設定失敗");
+    } else if (!usbHostStarted) {
+        snprintf(value,sizeof value,"探索中 / USBホスト失敗");
+    } else {
+        const int deviceCount=usbGps.deviceCount();
+        const uint16_t vid=usbGps.deviceVid(),pid=usbGps.devicePid();
+        if (deviceCount<0) {
+            snprintf(value,sizeof value,"探索中 / USB状態取得失敗");
+        } else if (deviceCount==0) {
+            snprintf(value,sizeof value,"探索中 / USB機器未検出");
+        } else if (!usbGps.hasConfiguredDevice()) {
+            snprintf(value,sizeof value,"探索中 / USB列挙%s",
+                     usbRecovery==UsbRecovery::Retried?"未完了":"待ち");
+        } else if (vid || pid) {
+            snprintf(value,sizeof value,"探索中 / USB %04X:%04X %s %luB",vid,pid,
+                     usbGps.connected()?"接続":"未接続",
+                     static_cast<unsigned long>(usbGps.receivedBytes()));
+        } else {
+            snprintf(value,sizeof value,"探索中 / USBシリアル接続待ち");
+        }
+    }
     valueRow(258,value,gpsReady?green:amber);
     if (seen) snprintf(value,sizeof value,"%u秒前に受信",age(lastByte,now));
     else snprintf(value,sizeof value,"受信なし");
@@ -2062,6 +2099,36 @@ void saveFilter() {
     preferences.putUShort("display",displayMask);
     markDirty();
 }
+
+void serviceUsbRecovery(uint32_t now) {
+    static uint32_t lastPoll=0;
+    static uint32_t pendingSince=0;
+    static bool pending=false;
+    if (!usbHostStarted || now-lastPoll<500) return;
+    lastPoll=now;
+
+    if (usbRecovery==UsbRecovery::PowerOff) {
+        usbVbusEnabled=M5.Power.setExtOutput(true,m5::ext_USB);
+        usbRecovery=UsbRecovery::Retried;
+        return;
+    }
+    if (!usbVbusEnabled || usbRecovery==UsbRecovery::Retried) return;
+
+    const bool enumerating=usbGps.deviceCount()>0 && !usbGps.hasConfiguredDevice();
+    if (!enumerating) {
+        pending=false;
+        return;
+    }
+    if (!pending) {
+        pending=true;
+        pendingSince=now;
+        return;
+    }
+    if (now-pendingSince>=4000) {
+        usbVbusEnabled=!M5.Power.setExtOutput(false,m5::ext_USB);
+        usbRecovery=usbVbusEnabled?UsbRecovery::Retried:UsbRecovery::PowerOff;
+    }
+}
 } // namespace
 
 void setup() {
@@ -2069,11 +2136,12 @@ void setup() {
     cfg.external_display_value=0;
     cfg.output_power=true;
     M5.begin(cfg);
-    // Let the USB host stack start listening before powering the Tab5 USB-A jack.
+    // Start the host and its client before enabling the root port and the jack's 5 V supply.
     M5.Power.setExtOutput(false,m5::ext_USB);
     usbHostStarted=usbGps.begin(gpsProbeRates[0]);
     delay(500);
-    M5.Power.setExtOutput(true,m5::ext_USB);
+    if (usbHostStarted) usbHostStarted=usbGps.powerRootPort();
+    usbVbusEnabled=M5.Power.setExtOutput(true,m5::ext_USB);
     Serial.begin(115200);
     setenv("TZ","JST-9",1);
     tzset();
@@ -2110,6 +2178,7 @@ void setup() {
 }
 
 void loop() {
+    serviceUsbRecovery(millis());
     if (gpsFix && millis()-lastFix>=fixTimeout) {
         gpsFix=false;
         mapFrameDirty=true;

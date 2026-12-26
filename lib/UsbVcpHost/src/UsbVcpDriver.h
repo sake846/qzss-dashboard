@@ -19,6 +19,7 @@
 #include "usb/vcp_ch34x.hpp"
 #include "usb/vcp_cp210x.hpp"
 #include "usb/vcp_ftdi.hpp"
+#include "usb/vcp_pl2303.hpp"
 
 #ifndef USBHOSTSERIAL_BUFFERSIZE
 #define USBHOSTSERIAL_BUFFERSIZE 2048
@@ -31,6 +32,13 @@ public:
 
     bool begin(uint32_t baud, uint8_t stopBits = 0, uint8_t parity = 0, uint8_t dataBits = 8);
     void setBaudRate(uint32_t baud);
+    bool powerRootPort();
+    int deviceCount() const;
+    bool hasConfiguredDevice() const;
+    bool connected() const { return connected_.load(std::memory_order_acquire); }
+    uint16_t deviceVid() const { return deviceVid_.load(std::memory_order_acquire); }
+    uint16_t devicePid() const { return devicePid_.load(std::memory_order_acquire); }
+    uint32_t receivedBytes() const { return receivedBytes_.load(std::memory_order_relaxed); }
     std::size_t available() const;
     uint8_t read();
     std::size_t read(uint8_t *destination, std::size_t size);
@@ -43,10 +51,15 @@ private:
     static void handleNewDevice(usb_device_handle_t device);
     static void usbLibraryTask(void *argument);
     static void serialTask(void *argument);
+    static std::atomic<UsbVcpDriver*> instance_;
 
     usb_host_config_t hostConfig_{};
     cdc_acm_line_coding_t lineCoding_{};
     std::atomic<uint32_t> requestedBaud_{0};
+    std::atomic<bool> connected_{false};
+    std::atomic<uint16_t> deviceVid_{0};
+    std::atomic<uint16_t> devicePid_{0};
+    std::atomic<uint32_t> receivedBytes_{0};
     uint8_t txBuffer_[USBHOSTSERIAL_BUFFERSIZE]{};
     StaticRingbuffer_t txRingBufferData_{};
     RingbufHandle_t txRingBuffer_=nullptr;
