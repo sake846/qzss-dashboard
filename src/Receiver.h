@@ -507,26 +507,16 @@ public:
     unsigned qsm = 0, valid = 0, mt43 = 0, mt44 = 0, badNmea = 0, badFrame = 0, failed = 0;
     unsigned sv = 0, mt = 0;
     uint32_t lastValid = 0, lastQsm = 0, lastMt43 = 0, lastMt44 = 0;
-    // True only for a newly decoded bulletin.
-    bool feed(uint8_t byte, uint32_t now, time_t reference=0) {
+    // Accept an already reconstructed L1S frame from binary GNSS protocols.
+    bool feedFrame(const uint8_t *frame, unsigned satelliteId, uint32_t now, time_t reference=0) {
         using namespace QzssDcr;
-        auto result = parser.feed(byte, msg);
-        if (result == Qzqsm::Result::None) return false;
-        if (result == Qzqsm::Result::BadChecksum || result == Qzqsm::Result::BadFormat) {
-            ++badNmea;
-            return false;
-        }
-        ++qsm;
-        lastQsm = now;
-        if (result == Qzqsm::Result::Empty) return false;
-        auto frame = msg.frame;
-        if (!satellite(msg.satelliteId) || !validL1s(frame)) {
+        if (!frame || !satellite(satelliteId) || !validL1s(frame)) {
             ++badFrame;
             return false;
         }
         ++valid;
         lastValid = now;
-        sv = satellite(msg.satelliteId);
+        sv = satellite(satelliteId);
         mt = frame[1] >> 2;
         if (mt==44) {
             ++mt44;
@@ -568,5 +558,20 @@ public:
         report.targets=std::move(targets);
         report.regionGroups=std::move(regionGroups);
         return true;
+    }
+
+    // True only for a newly decoded bulletin.
+    bool feed(uint8_t byte, uint32_t now, time_t reference=0) {
+        using namespace QzssDcr;
+        auto result = parser.feed(byte, msg);
+        if (result == Qzqsm::Result::None) return false;
+        if (result == Qzqsm::Result::BadChecksum || result == Qzqsm::Result::BadFormat) {
+            ++badNmea;
+            return false;
+        }
+        ++qsm;
+        lastQsm = now;
+        if (result == Qzqsm::Result::Empty) return false;
+        return feedFrame(msg.frame,msg.satelliteId,now,reference);
     }
 };

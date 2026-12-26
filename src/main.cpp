@@ -1,4 +1,7 @@
 #include <M5Unified.h>
+#include <USBHost.h>
+#include <USBHostSerial.h>
+#include <FS.h>
 #include <Preferences.h>
 #include <cmath>
 #include <cstdio>
@@ -16,6 +19,7 @@
 #include "MapShade.h"
 #include "JmaPrefectureBoundaries.h"
 #include "FloodRiverData.h"
+#include "GnssDcrInput.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -37,6 +41,22 @@ const ReportList &view() {
     return visible;
 }
 HardwareSerial gps(1);
+USBHostSerialClass usbGps;
+enum class GnssPort : uint8_t { Grove, Usb };
+enum class GnssModule : uint8_t { Generic, At6668, UbloxM10, Ag3335 };
+GnssPort gnssPort=GnssPort::Grove;
+GnssModule gnssModule=GnssModule::Generic;
+GnssDcrInput::Parser gnssDcrParser;
+bool usbHostStarted=false;
+bool gpsProbeActive=true, gpsReady=false;
+uint8_t gpsProbeRate=0;
+uint32_t gpsProbeStarted=0;
+unsigned binaryDcrFrames=0;
+uint32_t lastBinaryDcr=0;
+char gpsProbeLine[128];
+size_t gpsProbeLength=0;
+char usbProbeLine[128];
+size_t usbProbeLength=0;
 M5Canvas canvas(&M5.Display);
 M5Canvas mapBackground(&M5.Display);
 bool mapBackgroundAvailable=false, mapBackgroundReady=false;
@@ -46,6 +66,7 @@ double mapFrameGpsLatitude=0,mapFrameGpsLongitude=0,mapFrameHeight=2.0;
 constexpr uint32_t mapFrameTransparent=0xff00ff;
 lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
+Stream &gnssStream() { return gnssPort==GnssPort::Usb?static_cast<Stream&>(usbGps):static_cast<Stream&>(gps); }
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
 constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8;
@@ -426,13 +447,259 @@ bool parseNmeaCoordinate(const char *value, const char *hemisphere, bool latitud
     return true;
 }
 
+bool validNmeaSentence(const char *line, size_t length) {
+    if (length<7 || line[0]!='$' || line[length-3]!='*') return false;
+    auto hex=[](char c) -> int {
+        if (c>='0' && c<='9') return c-'0';
+        if (c>='A' && c<='F') return c-'A'+10;
+        if (c>='a' && c<='f') return c-'a'+10;
+        return -1;
+    };
+    const int high=hex(line[length-2]),low=hex(line[length-1]);
+    if (high<0 || low<0) return false;
+    uint8_t sum=0;
+    for (size_t i=1;i<length-3;i++) sum^=static_cast<uint8_t>(line[i]);
+    return sum==static_cast<uint8_t>((high<<4)|low);
+}
+
+constexpr uint32_t gpsProbeRates[]={115200,9600,38400,4800,57600};
+
+void beginGpsProbe() {
+    // Probe the common NMEA UART rates cyclically; keep AT6668's usual 115200 first.
+    if (gpsReady) gps.end();
+    gpsProbeActive=true;
+    gpsReady=false;
+    gnssModule=GnssModule::Generic;
+    gnssDcrParser.reset();
+    gnssPort=GnssPort::Grove;
+    gpsProbeRate=0;
+    gpsProbeLength=0;
+    usbProbeLength=0;
+    gpsProbeStarted=millis();
+    gps.begin(gpsProbeRates[gpsProbeRate],SERIAL_8N1,54,53);
+    if (usbHostStarted) usbGps.begin(gpsProbeRates[gpsProbeRate]);
+}
+
+bool consumeProbeNmea(Stream &stream, char *line, size_t &length) {
+    while (stream.available()) {
+        const int value=stream.read();
+        if (value<0) break;
+        const char c=static_cast<char>(value);
+        if (c=='$') {
+            length=0;
+            line[length++]='$';
+        } else if (c=='\r' || c=='\n') {
+            if (length && validNmeaSentence(line,length)) {
+                length=0;
+                return true;
+            }
+            length=0;
+        } else if (length && length<127) {
+            line[length++]=c;
+        } else if (length) {
+            length=0;
+        }
+    }
+    return false;
+}
+
+bool waitForTextIdentity(const char *command, const char *identity, uint32_t timeout,const char *secondary=nullptr) {
+    gnssStream().print(command);
+    char line[160];
+    size_t length=0;
+    const uint32_t started=millis();
+    while (millis()-started<timeout) {
+        Stream &stream=gnssStream();
+        while (stream.available()) {
+            const int value=stream.read();
+            if (value<0) break;
+            const char c=static_cast<char>(value);
+            if (c=='$') {
+                length=0;
+                line[length++]=c;
+            } else if (c=='\r' || c=='\n') {
+                line[length]=0;
+                if (strstr(line,identity) || (secondary && strstr(line,secondary))) return true;
+                length=0;
+            } else if (length && length<sizeof(line)-1) {
+                line[length++]=c;
+            } else if (length) {
+                length=0;
+            }
+        }
+        delay(1);
+    }
+    return false;
+}
+
+bool waitForAt6668Identity(const char *command, uint32_t timeout) {
+    return waitForTextIdentity(command,"IC=AT6668",timeout,"URANUS6,V6.3.8.0");
+}
+
+bool detectAt6668() {
+    // PCAS06 queries are read-only. Do not send CAS configuration to generic
+    // NMEA receivers unless their chip identity or known firmware is returned.
+    if (waitForAt6668Identity("$PCAS06,6*1D\r\n",800)) return true;
+    return waitForAt6668Identity("$PCAS06,0*1B\r\n",800);
+}
+
+bool waitForUbxMessage(uint8_t wantedClass,uint8_t wantedId,uint8_t *payload,uint16_t &payloadLength,
+                       size_t payloadCapacity,uint32_t timeout) {
+    enum class State : uint8_t { Sync1,Sync2,Class,Id,LengthLow,LengthHigh,Payload,ChecksumA,ChecksumB };
+    State state=State::Sync1;
+    uint8_t messageClass=0,messageId=0,sumA=0,sumB=0,receivedA=0;
+    uint16_t length=0,position=0;
+    uint8_t data[512];
+    bool tooLarge=false;
+    const uint32_t started=millis();
+    while (millis()-started<timeout) {
+        Stream &stream=gnssStream();
+        while (stream.available()) {
+            const int next=stream.read();
+            if (next<0) break;
+            const uint8_t value=static_cast<uint8_t>(next);
+            switch (state) {
+            case State::Sync1:
+                if (value==0xb5) state=State::Sync2;
+                break;
+            case State::Sync2:
+                if (value==0x62) state=State::Class;
+                else state=value==0xb5?State::Sync2:State::Sync1;
+                break;
+            case State::Class:
+                messageClass=value; sumA=value; sumB=sumA; state=State::Id; break;
+            case State::Id:
+                messageId=value; sumA=static_cast<uint8_t>(sumA+value); sumB=static_cast<uint8_t>(sumB+sumA);
+                state=State::LengthLow; break;
+            case State::LengthLow:
+                length=value; sumA=static_cast<uint8_t>(sumA+value); sumB=static_cast<uint8_t>(sumB+sumA);
+                state=State::LengthHigh; break;
+            case State::LengthHigh:
+                length|=static_cast<uint16_t>(value)<<8; sumA=static_cast<uint8_t>(sumA+value);
+                sumB=static_cast<uint8_t>(sumB+sumA); position=0; tooLarge=length>sizeof(data);
+                state=length?State::Payload:State::ChecksumA; break;
+            case State::Payload:
+                sumA=static_cast<uint8_t>(sumA+value); sumB=static_cast<uint8_t>(sumB+sumA);
+                if (!tooLarge) data[position]=value;
+                if (++position==length) state=State::ChecksumA;
+                break;
+            case State::ChecksumA:
+                receivedA=value; state=State::ChecksumB; break;
+            case State::ChecksumB: {
+                const bool valid=!tooLarge && value==sumB && receivedA==sumA;
+                const bool match=valid && messageClass==wantedClass && messageId==wantedId && length<=payloadCapacity;
+                if (match) {
+                    if (length) memcpy(payload,data,length);
+                    payloadLength=length;
+                    return true;
+                }
+                state=State::Sync1;
+                length=position=0;
+                sumA=sumB=receivedA=0;
+                tooLarge=false;
+                break;
+            }
+            }
+        }
+        delay(1);
+    }
+    return false;
+}
+
+size_t makeUbxPacket(uint8_t messageClass,uint8_t messageId,const uint8_t *payload,uint16_t length,uint8_t *packet) {
+    if (length>240) return 0;
+    packet[0]=0xb5; packet[1]=0x62; packet[2]=messageClass; packet[3]=messageId;
+    packet[4]=static_cast<uint8_t>(length); packet[5]=static_cast<uint8_t>(length>>8);
+    if (length) memcpy(packet+6,payload,length);
+    uint8_t sumA=0,sumB=0;
+    for (size_t i=2;i<6+length;++i) { sumA=static_cast<uint8_t>(sumA+packet[i]); sumB=static_cast<uint8_t>(sumB+sumA); }
+    packet[6+length]=sumA; packet[7+length]=sumB;
+    return static_cast<size_t>(length)+8;
+}
+
+bool detectUbloxM10() {
+    uint8_t request[8];
+    const size_t size=makeUbxPacket(0x0a,0x04,nullptr,0,request);
+    gnssStream().write(request,size);
+    uint8_t payload[512]; uint16_t length=0;
+    if (!waitForUbxMessage(0x0a,0x04,payload,length,sizeof(payload),1200) || length<40) return false;
+    return memcmp(payload+30,"000A0000",8)==0;
+}
+
+bool configureAg3335() {
+    return waitForTextIdentity("$PAIR420,1*21\r\n","$PAIR001,420,0*",700);
+}
+
+bool configureUbloxM10() {
+    static const uint8_t setting[]={0x00,0x03,0x00,0x00,0x01,0x00,0xd0,0x20,0x00,0x14,0x00,0x31,
+                                    0x10,0x01,0x32,0x02,0x91,0x20,0x01,0x16,0x00,0x91,0x20,0x01};
+    uint8_t packet[sizeof(setting)+8];
+    const size_t size=makeUbxPacket(0x06,0x8a,setting,sizeof(setting),packet);
+    gnssStream().write(packet,size);
+    uint8_t payload[8]; uint16_t length=0;
+    return waitForUbxMessage(0x05,0x01,payload,length,sizeof(payload),1000) && length==2 &&
+           payload[0]==0x06 && payload[1]==0x8a;
+}
+
 void configure() {
-    gps.print("$PCAS04,FF*29\r\n");
+    Stream &stream=gnssStream();
+    stream.print("$PCAS04,FF*29\r\n");
     delay(100);
     // CAS CFG-MSG 06/01, QZQSM 4E/19 every navigation cycle.
     const uint8_t packet[] = {0xba,0xce,4,0,6,1,0x4e,0x19,1,0,0x52,0x19,7,1};
-    gps.write(packet, sizeof packet);
+    stream.write(packet, sizeof packet);
     lastConfig = millis();
+}
+
+void finishGpsProbe() {
+    gpsProbeActive=false;
+    gpsReady=true;
+    if (detectAt6668()) {
+        gnssModule=GnssModule::At6668;
+        configure();
+    } else if (waitForTextIdentity("$PAIR021*39\r\n","$PAIR021,AG3335",800)) {
+        gnssModule=GnssModule::Ag3335;
+        configureAg3335();
+        lastConfig=millis();
+    } else if (detectUbloxM10()) {
+        gnssModule=GnssModule::UbloxM10;
+        configureUbloxM10();
+        lastConfig=millis();
+    } else {
+        gnssModule=GnssModule::Generic;
+        lastConfig=millis();
+    }
+    markDirty(renderStatus);
+}
+
+void serviceGpsProbe() {
+    if (consumeProbeNmea(gps,gpsProbeLine,gpsProbeLength)) {
+        gnssPort=GnssPort::Grove;
+        finishGpsProbe();
+        return;
+    }
+    if (usbHostStarted && consumeProbeNmea(usbGps,usbProbeLine,usbProbeLength)) {
+        gnssPort=GnssPort::Usb;
+        finishGpsProbe();
+        return;
+    }
+    if (millis()-gpsProbeStarted<1400) return;
+    if (++gpsProbeRate<std::size(gpsProbeRates)) {
+        gps.end();
+        gps.begin(gpsProbeRates[gpsProbeRate],SERIAL_8N1,54,53);
+        gpsProbeLength=0;
+        usbProbeLength=0;
+        if (usbHostStarted) usbGps.begin(gpsProbeRates[gpsProbeRate]);
+        gpsProbeStarted=millis();
+        return;
+    }
+    gps.end();
+    gps.begin(gpsProbeRates[0],SERIAL_8N1,54,53);
+    gpsProbeRate=0;
+    gpsProbeLength=0;
+    usbProbeLength=0;
+    if (usbHostStarted) usbGps.begin(gpsProbeRates[0]);
+    gpsProbeStarted=millis();
 }
 
 // Only accept checksum-verified, active RMC fixes as the reference year for MT43.
@@ -806,10 +1073,9 @@ void refreshLive(bool focusNew) {
 }
 
 void drawReceiverStatus(uint32_t now,bool force) {
-    static int previousGps=-1,previousL1s=-1;
+    static int previousGps=-1,previousL1s=-1,previousPort=-2;
     const bool live=seen && now-lastByte<3500;
-    const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
-    const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
+    const bool l1s=live && rx.valid && now-rx.lastValid<5000;
     auto metric=[](int clearX,int clearWidth,int dotX,const char *text,uint32_t color) {
         lcd().fillRect(clearX,12,clearWidth,40,panel);
         lcd().fillCircle(dotX,32,4,color);
@@ -822,6 +1088,11 @@ void drawReceiverStatus(uint32_t now,bool force) {
     if (force || previousL1s!=static_cast<int>(l1s)) {
         metric(480,150,490,l1s?"L1S 受信中":"L1S 待機",l1s?green:amber);
         if (!force) previousL1s=static_cast<int>(l1s);
+    }
+    const int port=gpsReady?(gnssPort==GnssPort::Usb?1:0):-1;
+    if (force || previousPort!=port) {
+        metric(640,250,650,port<0?"GPS 接続探索中":port?"GPS USB":"GPS PORT.A",port<0?amber:green);
+        previousPort=port;
     }
 }
 
@@ -913,8 +1184,10 @@ void statusBar(uint32_t now) {
 
 void drawReceiverDetailsValues(uint32_t now) {
     const bool live=seen && now-lastByte<3500;
-    const bool qsm=live && rx.qsm && now-rx.lastQsm<5000;
-    const bool l1s=qsm && rx.valid && now-rx.lastValid<5000;
+    const bool binaryDcr=gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335;
+    const bool qsm=live && (binaryDcr?(binaryDcrFrames && now-lastBinaryDcr<5000):
+                            (rx.qsm && now-rx.lastQsm<5000));
+    const bool l1s=live && rx.valid && now-rx.lastValid<5000;
     auto age=[](uint32_t time,uint32_t now) {
         return (now-time)/1000;
     };
@@ -926,15 +1199,17 @@ void drawReceiverDetailsValues(uint32_t now) {
     snprintf(value,sizeof value,"%s   時刻 %s",gpsFix?"測位中":"測位待ち",
              synced?"同期済":"未同期");
     valueRow(222,value,gpsFix?green:amber);
-    snprintf(value,sizeof value,"%s%s",live?"通信中":"信号待ち",
-             seen?"":"（起動後の受信なし）");
-    valueRow(258,value,live?green:amber);
+    const char *moduleName=gnssModule==GnssModule::At6668?"AT6668":
+                           gnssModule==GnssModule::UbloxM10?"u-blox M10":
+                           gnssModule==GnssModule::Ag3335?"AG3335":gpsReady?"GNSS":"探索中";
+    snprintf(value,sizeof value,"%s / %s",moduleName,gnssPort==GnssPort::Usb?"USB-A":"PORT.A");
+    valueRow(258,value,gpsReady?green:amber);
     if (seen) snprintf(value,sizeof value,"%u秒前に受信",age(lastByte,now));
     else snprintf(value,sizeof value,"受信なし");
     valueRow(294,value,live?ink:muted);
-    snprintf(value,sizeof value,"%u 件",rx.qsm);
+    snprintf(value,sizeof value,"%u 件",binaryDcr?binaryDcrFrames:rx.qsm);
     valueRow(330,value,qsm?green:muted);
-    if (qsm) snprintf(value,sizeof value,"最終 %u秒前",age(rx.lastQsm,now));
+    if (qsm) snprintf(value,sizeof value,"最終 %u秒前",age(binaryDcr?lastBinaryDcr:rx.lastQsm,now));
     else snprintf(value,sizeof value,"受信待ち");
     valueRow(366,value,qsm?ink:amber);
     snprintf(value,sizeof value,"%u 件   衛星 J%02u / MT%u",
@@ -966,7 +1241,9 @@ void drawReceiverDetails(uint32_t now) {
     label(232,148,"受信状態の詳細",ink,32);
     label(832,156,"タップで閉じる",muted,20);
     constexpr int rowY[]={222,258,294,330,366,402,438,474,510,546};
-    constexpr const char *rowTitle[]={"GPS","UART","最終UARTデータ","QZQSM 電文","QZQSM 状態",
+    const bool binaryDcr=gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335;
+    const char *rowTitle[]={"GPS","機種 / 接続","最終UARTデータ",binaryDcr?"バイナリ電文":"QZQSM 電文",
+        binaryDcr?"バイナリ状態":"QZQSM 状態",
         "L1S 有効フレーム","MT43 / MT44","破棄フレーム","不正なQZQSM","本文の復号失敗"};
     for (unsigned i=0;i<std::size(rowY);++i) label(240,rowY[i],rowTitle[i],muted,24);
     drawReceiverDetailsValues(now);
@@ -1793,6 +2070,11 @@ void setup() {
     cfg.external_display_value=0;
     cfg.output_power=true;
     M5.begin(cfg);
+    usbHostStarted=USBHost.begin();
+    if (usbHostStarted) {
+        M5.Power.setExtOutput(true,m5::ext_USB);
+        usbGps.begin(gpsProbeRates[0]);
+    }
     Serial.begin(115200);
     setenv("TZ","JST-9",1);
     tzset();
@@ -1808,7 +2090,7 @@ void setup() {
     mapFrameAvailable=mapFrame.createSprite(1280,720)!=nullptr;
     lcd().setTextWrap(false);
     gps.setRxBufferSize(8192);
-    gps.begin(115200,SERIAL_8N1,54,53);
+    beginGpsProbe();
     preferences.begin("qzss-dcr",false);
     const auto savedSound=preferences.getUChar("updateSound",static_cast<uint8_t>(updateSound));
     if (savedSound<std::size(updateLabels)) updateSound=static_cast<UpdateSound>(savedSound);
@@ -1826,10 +2108,10 @@ void setup() {
     displayMask=preferences.getUShort("display",allHazards);
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
-    configure();
 }
 
 void loop() {
+    if (usbHostStarted) USBHost.task();
     if (gpsFix && millis()-lastFix>=fixTimeout) {
         gpsFix=false;
         mapFrameDirty=true;
@@ -1945,15 +2227,28 @@ void loop() {
         if (touch.wasPressed()) tapActionPendingRelease=true;
     }
     uint64_t previous=browsing && rx.count?rx.groupKey(selected):0;
-    while (gps.available()) {
-        int b=gps.read();
+    if (gpsReady && millis()-lastByte>=15000) beginGpsProbe();
+    if (gpsProbeActive) serviceGpsProbe();
+    Stream &input=gnssStream();
+    while (gpsReady && input.available()) {
+        int b=input.read();
         if (b<0) break;
         seen=true;
         lastByte=millis();
         const bool hadFix=gpsFix;
         clockByte(b);
         if (gpsFix!=hadFix) markDirty(renderStatus|renderMap);
-        if (rx.feed(b,lastByte)) {
+        bool newReport=rx.feed(b,lastByte);
+        if (gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335) {
+            uint8_t frame[32],satelliteId=0;
+            const auto model=gnssModule==GnssModule::UbloxM10?GnssDcrInput::Model::UbloxM10:GnssDcrInput::Model::Ag3335;
+            if (gnssDcrParser.feed(static_cast<uint8_t>(b),model,frame,satelliteId)) {
+                ++binaryDcrFrames;
+                lastBinaryDcr=lastByte;
+                newReport=rx.feedFrame(frame,satelliteId,lastByte)||newReport;
+            }
+        }
+        if (newReport) {
             const auto &incoming=rx.at(0);
             Serial.println(incoming.text.c_str());
             if (live.add(incoming,lastByte,rx)) {
@@ -2009,7 +2304,7 @@ void loop() {
         }
         lastTurn=now;
     }
-    if ((!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
+    if (gnssModule==GnssModule::At6668 && (!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
     if (dirty) {
         lcd().fillScreen(bg);
         if (settingsMode) drawSettings();
