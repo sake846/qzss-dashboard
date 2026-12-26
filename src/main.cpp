@@ -1745,17 +1745,7 @@ void drawAdministrativeLines(bool showCoast,uint64_t outlinedPrefectures,Color c
                 const auto color=colorFor(path.first,path.second,
                     35.0+(point.y+previous.y)*0.0005,136.0+(point.x+previous.x)*0.0005);
 
-                if (color) {
-                    lcd().drawLine(previousX,previousY,x,y,color);
-                    // The default marine coastline is a guide line. Keep
-                    // marked coasts as thick as the other warning outlines.
-                    if (path.second || color!=mapCoastline) {
-                        if (std::abs(x-previousX)>=std::abs(y-previousY))
-                            lcd().drawLine(previousX,previousY+1,x,y+1,color);
-                        else
-                            lcd().drawLine(previousX+1,previousY,x+1,y,color);
-                    }
-                }
+                if (color) lcd().drawLine(previousX,previousY,x,y,color);
             }
             previous=point;
             previousX=x;
@@ -2020,7 +2010,7 @@ void drawJapanMap() {
     }
     const bool detailed=viewport.height<=4.0;
     if (sea || detailed || reportedPrefectures || !combined.details.empty()) {
-        drawAdministrativeLines(sea,reportedPrefectures,[&](unsigned first,unsigned second,double lat,double lon) {
+        drawAdministrativeLines(sea || detailed,reportedPrefectures,[&](unsigned first,unsigned second,double lat,double lon) {
             const bool coast=second==0;
             uint32_t color=0;
             if (!coast || !sea) {
@@ -2040,7 +2030,8 @@ void drawJapanMap() {
                 if (color==warningRed) break;
             }
             if (color) return color;
-            return coast?(sea?mapCoastline:0u):(detailed?mapPrefecture:0u);
+            if (coast && sea) return mapCoastline;
+            return detailed?mapPrefecture:0u;
         });
     }
     for (const auto &pin:prefecturePins)
