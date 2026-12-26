@@ -90,6 +90,7 @@ constexpr uint32_t warningRed=0xff6262, advisoryGold=0xffc233, clearGreen=0x82c7
 // M5GFX treats signed integer literals as RGB565. Use uint32_t for RGB888 colors.
 constexpr uint32_t mapSea=0x12364a, mapLand=0x294047;
 constexpr uint32_t mapMunicipal=0x688899, mapPrefecture=0x89c4d8;
+constexpr uint32_t mapCoastline=0x56c6df;
 
 uint32_t categoryColor(RegionalDisplay::Category c) {
     if (c.cleared || c.cancelled) return clearGreen;
@@ -1196,6 +1197,26 @@ void drawPrefectureBoundaries() {
     }
 }
 
+void drawJapanCoastline() {
+    for (const auto &arc:JapanMapData::coastlineArcs) {
+        int previousX=0,previousY=0;
+        for (unsigned i=0;i<arc.count;++i) {
+            const auto &point=JapanMapData::coastlinePoints[arc.start+i];
+            int x,y;
+            mapPoint(point.lat,point.lon,x,y);
+            if (i) {
+                lcd().drawLine(previousX,previousY,x,y,mapCoastline);
+                if (std::abs(x-previousX)>=std::abs(y-previousY))
+                    lcd().drawLine(previousX,previousY+1,x,y+1,mapCoastline);
+                else
+                    lcd().drawLine(previousX+1,previousY,x+1,y,mapCoastline);
+            }
+            previousX=x;
+            previousY=y;
+        }
+    }
+}
+
 void drawMarker(double latitude, double longitude, uint32_t color, bool cross) {
     int x,y;
     mapPoint(latitude,longitude,x,y);
@@ -1425,6 +1446,7 @@ void drawJapanMap() {
             }
         }
     }
+    if (sea) drawJapanCoastline();
     if (gpsFix && insideJapanMap(gpsLatitude,gpsLongitude)) drawMarker(gpsLatitude,gpsLongitude,green,true);
     const unsigned coordinateCount=!category && view().count?view().groupCoordinateCount(selected):0;
     const bool hasCoordinate=coordinateCount!=0;
