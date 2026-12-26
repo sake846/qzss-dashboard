@@ -236,6 +236,8 @@ void setDimming(Dimming mode) {
 }
 unsigned tonesLeft=0;
 uint32_t lastTone=0;
+bool updateSoundPending=false;
+uint32_t lastUpdateAttempt=0;
 uint32_t lastFix=0;
 constexpr uint32_t fixTimeout=10000;
 
@@ -350,14 +352,18 @@ void startAlarm() {
 }
 
 void playUpdateSound() {
-    if (tonesLeft || M5.Speaker.isPlaying(0)) return;
+    if (updateSound==UpdateSound::Off) { updateSoundPending=false; return; }
+    if (tonesLeft || M5.Speaker.isPlaying(0)) { updateSoundPending=true; return; }
+    lastUpdateAttempt=millis();
     M5.Speaker.setVolume(soundVolumes[updateLevel]);
-    if (!M5.Speaker.tone(660,125,0,true)) Serial.println("Update sound playback failed");
+    updateSoundPending=!M5.Speaker.tone(660,125,0,true);
+    if (updateSoundPending) Serial.println("Update sound playback failed");
 }
 
 void soundNewReport(const Report &r) {
     if (r.training || (!r.dcx && r.hazard==3) || !ReportList::enabled(displayMask,r)) return;
-    const bool fixed=gpsFix && millis()-lastFix<fixTimeout;
+    const uint32_t now=millis();
+    const bool fixed=gpsFix && now-lastFix<fixTimeout;
     if (r.dcx) {
         if (fixed && alarmLevel && urgent(r)) startAlarm();
         else if (updateSound!=UpdateSound::Off &&
@@ -365,30 +371,43 @@ void soundNewReport(const Report &r) {
         return;
     }
     // An urgent split message must still sound after a non-urgent part.
-    static uint32_t alarmIssue[16]{},updateIssue[16]{};
+    constexpr uint32_t splitSoundWindow=5000;
+    static uint32_t alarmIssue[16]{},alarmLastAt[16]{},updateIssue[16]{},updateLastAt[16]{};
     const auto issue=QzssDcr::getBits(r.frame,21,20);
     const auto key=QzssDcr::getBits(r.frame,21,22);
     if (fixed && alarmLevel && urgent(r)) {
-        if (!issue || alarmIssue[r.hazard]!=issue) startAlarm();
+        if (!issue || alarmIssue[r.hazard]!=issue || now-alarmLastAt[r.hazard]>=splitSoundWindow) startAlarm();
         alarmIssue[r.hazard]=issue;
+        alarmLastAt[r.hazard]=now;
         updateIssue[r.hazard]=key;
+        updateLastAt[r.hazard]=now;
         return;
     }
-    if (updateSound==UpdateSound::Off || (key && updateIssue[r.hazard]==key)) return;
+    if (updateSound==UpdateSound::Off) return;
+    if (key && updateIssue[r.hazard]==key && now-updateLastAt[r.hazard]<splitSoundWindow) {
+        updateLastAt[r.hazard]=now;
+        return;
+    }
     if (updateSound==UpdateSound::Local && (!fixed || !localTarget(r))) return;
     updateIssue[r.hazard]=key;
+    updateLastAt[r.hazard]=now;
     playUpdateSound();
 }
 
 void updateAlarm(uint32_t now) {
-    if (!tonesLeft || now-lastTone<250) return;
-    lastTone=now;
-    if (!M5.Speaker.tone(tonesLeft%2?880:1320,175,0,true)) {
-        Serial.println("Speaker playback failed");
-        tonesLeft=0;
+    if (tonesLeft) {
+        if (now-lastTone<250) return;
+        lastTone=now;
+        if (!M5.Speaker.tone(tonesLeft%2?880:1320,175,0,true)) {
+            Serial.println("Speaker playback failed");
+            tonesLeft=0;
+            return;
+        }
+        --tonesLeft;
         return;
     }
-    --tonesLeft;
+    if (updateSoundPending && !M5.Speaker.isPlaying(0) && now-lastUpdateAttempt>=250)
+        playUpdateSound();
 }
 
 bool parseNmeaCoordinate(const char *value, const char *hemisphere, bool latitude, double &coordinate) {
