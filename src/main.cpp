@@ -43,6 +43,9 @@ const ReportList &view() {
 HardwareSerial gps(1);
 UsbVcpStream usbGps;
 enum class GnssPort : uint8_t { Grove, Usb };
+enum class GnssPortMode : uint8_t { Auto, GroveOnly, UsbOnly };
+GnssPortMode gnssPortMode=GnssPortMode::Auto;
+constexpr const char *gnssPortLabels[]={"GNSS 自動","GNSS PORT.Aのみ","GNSS USB-Aのみ"};
 enum class GnssModule : uint8_t { Generic, At6668, UbloxM10, Ag3335 };
 GnssPort gnssPort=GnssPort::Grove;
 GnssModule gnssModule=GnssModule::Generic;
@@ -266,6 +269,16 @@ constexpr const char *updateLabels[]={"更新音  オフ","更新音  現在地�
 unsigned manualBrightness=80,activeBrightness=0;
 enum class Dimming : uint8_t { Manual, Clock };
 Dimming dimming=Dimming::Manual;
+enum class PowerSaveMode : uint8_t { Off, Dim, Blank };
+enum class IdleDisplay : uint8_t { Active, Dimmed, Blank };
+PowerSaveMode powerSave=PowerSaveMode::Dim;
+IdleDisplay idleDisplay=IdleDisplay::Active;
+constexpr const char *powerSaveLabels[]={"省電力 オフ","省電力 減光","省電力 消灯"};
+constexpr uint32_t dimAfterMs=30000, blankAfterMs=120000;
+uint32_t lastScreenActivity=0;
+bool batteryDischarging=false,restoreBacklightAfterDraw=false;
+
+bool screenBlank() { return idleDisplay==IdleDisplay::Blank; }
 
 void applyBrightness() {
     unsigned percent=manualBrightness;
@@ -276,10 +289,51 @@ void applyBrightness() {
         const int hour=local.tm_hour;
         percent=hour<7 || hour>=22?20:hour<18?80:40;
     }
+    if (restoreBacklightAfterDraw) return;
+    if (screenBlank()) percent=0;
+    else if (idleDisplay==IdleDisplay::Dimmed) percent=std::min(percent,20u);
     if (activeBrightness==percent) return;
     activeBrightness=percent;
     M5.Display.setBrightness((percent*255+50)/100);
     if (settingsMode) markDirty();
+}
+
+void wakeDisplay(uint32_t now) {
+    lastScreenActivity=now;
+    if (idleDisplay==IdleDisplay::Active) return;
+    const bool wasBlank=screenBlank();
+    idleDisplay=IdleDisplay::Active;
+    if (wasBlank) {
+        restoreBacklightAfterDraw=true;
+        lastTurn=now;
+        markDirty();
+    } else {
+        applyBrightness();
+    }
+}
+
+void serviceDisplayPower(uint32_t now) {
+    static uint32_t lastBatteryPoll=0;
+    if (now-lastBatteryPoll>=1000) {
+        lastBatteryPoll=now;
+        const auto state=M5.Power.getChargeState();
+        const bool discharging=state==decltype(state)::discharging;
+        if (discharging!=batteryDischarging) {
+            batteryDischarging=discharging;
+            wakeDisplay(now);
+        }
+    }
+    if (!batteryDischarging || powerSave==PowerSaveMode::Off || settingsMode || demo) {
+        if (idleDisplay!=IdleDisplay::Active) wakeDisplay(now);
+        return;
+    }
+    const auto idle=now-lastScreenActivity;
+    const IdleDisplay target=powerSave==PowerSaveMode::Blank && idle>=blankAfterMs?IdleDisplay::Blank:
+                             idle>=dimAfterMs?IdleDisplay::Dimmed:IdleDisplay::Active;
+    if (idleDisplay!=target) {
+        idleDisplay=target;
+        applyBrightness();
+    }
 }
 
 void setDimming(Dimming mode) {
@@ -421,8 +475,10 @@ void soundNewReport(const Report &r) {
     if (r.training || (!r.dcx && r.hazard==3) || !ReportList::enabled(displayMask,r)) return;
     const uint32_t now=millis();
     const bool fixed=gpsFix && now-lastFix<fixTimeout;
+    const bool urgentHere=fixed && urgent(r);
+    if (urgentHere) wakeDisplay(now);
     if (r.dcx) {
-        if (fixed && alarmLevel && urgent(r)) startAlarm();
+        if (alarmLevel && urgentHere) startAlarm();
         else if (updateSound!=UpdateSound::Off &&
                  (updateSound!=UpdateSound::Local || (fixed && localTarget(r)))) playUpdateSound();
         return;
@@ -432,7 +488,7 @@ void soundNewReport(const Report &r) {
     static uint32_t alarmIssue[16]{},alarmLastAt[16]{},updateIssue[16]{},updateLastAt[16]{};
     const auto issue=QzssDcr::getBits(r.frame,21,20);
     const auto key=QzssDcr::getBits(r.frame,21,22);
-    if (fixed && alarmLevel && urgent(r)) {
+    if (alarmLevel && urgentHere) {
         if (!issue || alarmIssue[r.hazard]!=issue || now-alarmLastAt[r.hazard]>=splitSoundWindow) startAlarm();
         alarmIssue[r.hazard]=issue;
         alarmLastAt[r.hazard]=now;
@@ -499,20 +555,22 @@ bool validNmeaSentence(const char *line, size_t length) {
 
 constexpr uint32_t gpsProbeRates[]={38400,115200,9600,4800,57600};
 
+bool probeGrove() { return gnssPortMode!=GnssPortMode::UsbOnly; }
+bool probeUsb() { return gnssPortMode!=GnssPortMode::GroveOnly && usbHostStarted; }
+
 void beginGpsProbe() {
-    // Probe the common NMEA rates, starting with the SR3636LY's 38400-bps default.
-    if (gpsReady) gps.end();
+    gps.end();
     gpsProbeActive=true;
     gpsReady=false;
     gnssModule=GnssModule::Generic;
     gnssDcrParser.reset();
-    gnssPort=GnssPort::Grove;
+    gnssPort=probeGrove()?GnssPort::Grove:GnssPort::Usb;
     gpsProbeRate=0;
     gpsProbeLength=0;
     usbProbeLength=0;
     gpsProbeStarted=millis();
-    gps.begin(gpsProbeRates[gpsProbeRate],SERIAL_8N1,54,53);
-    if (usbHostStarted) usbGps.begin(gpsProbeRates[gpsProbeRate]);
+    if (probeGrove()) gps.begin(gpsProbeRates[gpsProbeRate],SERIAL_8N1,54,53);
+    if (probeUsb()) usbGps.begin(gpsProbeRates[gpsProbeRate]);
 }
 
 bool consumeProbeNmea(Stream &stream, char *line, size_t &length) {
@@ -708,32 +766,25 @@ void finishGpsProbe() {
 }
 
 void serviceGpsProbe() {
-    if (consumeProbeNmea(gps,gpsProbeLine,gpsProbeLength)) {
+    if (probeGrove() && consumeProbeNmea(gps,gpsProbeLine,gpsProbeLength)) {
         gnssPort=GnssPort::Grove;
         finishGpsProbe();
         return;
     }
-    if (usbHostStarted && consumeProbeNmea(usbGps,usbProbeLine,usbProbeLength)) {
+    if (probeUsb() && consumeProbeNmea(usbGps,usbProbeLine,usbProbeLength)) {
         gnssPort=GnssPort::Usb;
         finishGpsProbe();
         return;
     }
     if (millis()-gpsProbeStarted<1400) return;
-    if (++gpsProbeRate<std::size(gpsProbeRates)) {
+    gpsProbeRate=(gpsProbeRate+1)%std::size(gpsProbeRates);
+    if (probeGrove()) {
         gps.end();
         gps.begin(gpsProbeRates[gpsProbeRate],SERIAL_8N1,54,53);
-        gpsProbeLength=0;
-        usbProbeLength=0;
-        if (usbHostStarted) usbGps.begin(gpsProbeRates[gpsProbeRate]);
-        gpsProbeStarted=millis();
-        return;
     }
-    gps.end();
-    gps.begin(gpsProbeRates[0],SERIAL_8N1,54,53);
-    gpsProbeRate=0;
+    if (probeUsb()) usbGps.begin(gpsProbeRates[gpsProbeRate]);
     gpsProbeLength=0;
     usbProbeLength=0;
-    if (usbHostStarted) usbGps.begin(gpsProbeRates[0]);
     gpsProbeStarted=millis();
 }
 
@@ -1331,6 +1382,8 @@ void drawReceiverDetailsValues(uint32_t now,bool force=false) {
                            gnssModule==GnssModule::Ag3335?"AG3335":gpsReady?"GNSS":"探索中";
     if (gpsReady) {
         snprintf(value,sizeof value,"%s / %s",moduleName,gnssPort==GnssPort::Usb?"USB-A":"PORT.A");
+    } else if (gnssPortMode==GnssPortMode::GroveOnly) {
+        snprintf(value,sizeof value,"探索中 / PORT.A");
     } else if (usbRecovery==UsbRecovery::PowerOff) {
         snprintf(value,sizeof value,"探索中 / USB-A再起動中");
     } else if (!usbVbusEnabled) {
@@ -2376,6 +2429,10 @@ void drawSettings() {
         lcd().fillRoundRect(x+494,y+12,62,32,16,enabled?green:0x395267);
         lcd().fillCircle(x+(enabled?540:510),y+28,12,enabled?bg:ink);
     }
+    lcd().fillRoundRect(652,520,286,56,12,buttonBg);
+    centered(652,537,286,powerSaveLabels[static_cast<unsigned>(powerSave)],ink,24);
+    lcd().fillRoundRect(950,520,282,56,12,buttonBg);
+    centered(950,537,282,gnssPortLabels[static_cast<unsigned>(gnssPortMode)],ink,24);
     char timer[52]="自動切替   オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"自動切替   %u秒",intervals[intervalIndex]);
     button(42,timer,true);
@@ -2394,10 +2451,37 @@ void saveFilter() {
     markDirty();
 }
 
+void applyGnssPortMode() {
+    gps.end();
+    M5.Power.setExtOutput(probeGrove(),m5::ext_PA);
+    if (gnssPortMode==GnssPortMode::GroveOnly) {
+        usbVbusEnabled=false;
+        M5.Power.setExtOutput(false,m5::ext_USB);
+    } else {
+        if (!usbHostStarted) {
+            M5.Power.setExtOutput(false,m5::ext_USB);
+            usbHostStarted=usbGps.begin(gpsProbeRates[0]);
+            // Give the host task time to start before powering the root port.
+            delay(500);
+            if (usbHostStarted) usbHostStarted=usbGps.powerRootPort();
+        }
+        if (!usbVbusEnabled) usbVbusEnabled=M5.Power.setExtOutput(true,m5::ext_USB);
+    }
+    usbRecovery=UsbRecovery::Watching;
+    gpsFix=false;
+    mapFrameDirty=true;
+    beginGpsProbe();
+    markDirty();
+}
+
 void serviceUsbRecovery(uint32_t now) {
     static uint32_t lastPoll=0;
     static uint32_t pendingSince=0;
     static bool pending=false;
+    if (gnssPortMode==GnssPortMode::GroveOnly) {
+        pending=false;
+        return;
+    }
     if (!usbHostStarted || now-lastPoll<500) return;
     lastPoll=now;
 
@@ -2428,15 +2512,15 @@ void serviceUsbRecovery(uint32_t now) {
 void setup() {
     auto cfg = M5.config();
     cfg.external_display_value=0;
-    cfg.output_power=true;
+    // The selected GNSS mode enables only the required external rails.
+    cfg.output_power=false;
     M5.begin(cfg);
-    // Start the host and its client before enabling the root port and the jack's 5 V supply.
-    M5.Power.setExtOutput(false,m5::ext_USB);
-    usbHostStarted=usbGps.begin(gpsProbeRates[0]);
-    delay(500);
-    if (usbHostStarted) usbHostStarted=usbGps.powerRootPort();
-    usbVbusEnabled=M5.Power.setExtOutput(true,m5::ext_USB);
     Serial.begin(115200);
+    preferences.begin("qzss-dcr",false);
+    const auto portMode=preferences.getUChar("gnssPort",0);
+    if (portMode<std::size(gnssPortLabels)) gnssPortMode=static_cast<GnssPortMode>(portMode);
+    const auto savedPowerSave=preferences.getUChar("powerSave",static_cast<uint8_t>(powerSave));
+    if (savedPowerSave<std::size(powerSaveLabels)) powerSave=static_cast<PowerSaveMode>(savedPowerSave);
     setenv("TZ","JST-9",1);
     tzset();
     if (lcd().width()<lcd().height()) lcd().setRotation(1);
@@ -2451,8 +2535,7 @@ void setup() {
     mapFrameAvailable=mapFrame.createSprite(1280,720)!=nullptr;
     lcd().setTextWrap(false);
     gps.setRxBufferSize(8192);
-    beginGpsProbe();
-    preferences.begin("qzss-dcr",false);
+    applyGnssPortMode();
     const auto savedSound=preferences.getUChar("updateSound",static_cast<uint8_t>(updateSound));
     if (savedSound<std::size(updateLabels)) updateSound=static_cast<UpdateSound>(savedSound);
     alarmLevel=preferences.getUChar("alarm",2);
@@ -2469,6 +2552,7 @@ void setup() {
     displayMask=preferences.getUShort("display",allHazards);
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
+    lastScreenActivity=millis();
 }
 
 void loop() {
@@ -2481,7 +2565,10 @@ void loop() {
     M5.update();
     auto touch=M5.Touch.getDetail();
     const int dx=touch.distanceX(),dy=touch.distanceY();
-    const bool dashboard=!settingsMode;
+    const bool wakeTouch=screenBlank() && touch.wasPressed();
+    if (touch.isPressed()) wakeDisplay(millis());
+    if (wakeTouch) tapActionPendingRelease=true;
+    const bool dashboard=!settingsMode && !wakeTouch;
     const bool fullWidthBody=isNankaiGroup(selected);
     const bool swipeArea=dashboard && !receiverDetails &&
         touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
@@ -2563,6 +2650,14 @@ void loop() {
             } else if (touch.y>=82 && touch.y<140 && touch.x>=1074 && touch.x<1252) {
                 displayMask=0;
                 saveFilter();
+            } else if (touch.y>=520 && touch.y<576 && touch.x>=652 && touch.x<938) {
+                powerSave=static_cast<PowerSaveMode>((static_cast<unsigned>(powerSave)+1)%std::size(powerSaveLabels));
+                preferences.putUChar("powerSave",static_cast<uint8_t>(powerSave));
+                wakeDisplay(millis());
+            } else if (touch.y>=520 && touch.y<576 && touch.x>=950 && touch.x<1232) {
+                gnssPortMode=static_cast<GnssPortMode>((static_cast<unsigned>(gnssPortMode)+1)%std::size(gnssPortLabels));
+                preferences.putUChar("gnssPort",static_cast<uint8_t>(gnssPortMode));
+                applyGnssPortMode();
             } else if (touch.y>=160 && touch.y<580) {
                 const int col=touch.x>=652?1:0;
                 const int row=(touch.y-160)/60;
@@ -2661,13 +2756,14 @@ void loop() {
     }
     uint32_t now=millis();
     updateAlarm(now);
+    serviceDisplayPower(now);
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
         if (dimming==Dimming::Clock) applyBrightness();
         if (live.expire(now)) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
-    if (!settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
+    if (!screenBlank() && !settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
         if ((page+1)*pageRows()<lines.size()) {
             showReportPage(page+1);
         }
@@ -2685,7 +2781,7 @@ void loop() {
         canvas.pushSprite(&M5.Display,0,0);
         M5.Display.clearClipRect();
     };
-    if (dirty) {
+    if (dirty && !screenBlank()) {
         const bool full=surface!=&canvas || settingsMode || dirtyRegions==renderAll;
         const bool fullWidth=isNankaiGroup(selected);
         const bool restoreDetails=(dirtyRegions&renderDetails) && !receiverDetails;
@@ -2721,6 +2817,10 @@ void loop() {
                 if (redrawDetails) pushRegion(186,112,908,496);
             }
         }
+        if (restoreBacklightAfterDraw) {
+            restoreBacklightAfterDraw=false;
+            applyBrightness();
+        }
         static bool firstFrame=true;
         if (firstFrame) {
             Serial.println("[qzss] dashboard ready");
@@ -2732,12 +2832,12 @@ void loop() {
     // Map and body redraws can happen more often than once a second. The clock
     // must still reach the display even if neither redraw includes the header.
     const uint32_t afterDraw=millis();
-    if (!settingsMode && afterDraw-lastClockCheck>=100) {
+    if (!screenBlank() && !settingsMode && afterDraw-lastClockCheck>=100) {
         lastClockCheck=afterDraw;
         if (drawStatusClock(false) && surface==&canvas)
             pushRegion(statusClockX(),12,96,40);
     }
-    if (!settingsMode && afterDraw-lastStatusUpdate>=1000) {
+    if (!screenBlank() && !settingsMode && afterDraw-lastStatusUpdate>=1000) {
         lastStatusUpdate=afterDraw;
         if (!demo) {
             auto *destination=surface;
