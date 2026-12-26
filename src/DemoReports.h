@@ -5,6 +5,7 @@
 
 class DemoReports : public ReportList {
 public:
+    DemoReports():ReportList(256) {}
     unsigned mt43Frames=0, mt44Frames=0;
     bool verified=false;
 
@@ -12,9 +13,9 @@ public:
         // Use an isolated decoder, including its multipart buffers, on each start.
         auto decoder=std::make_unique<Receiver>();
         tm date{};
-        date.tm_year=2026-1900;
-        date.tm_mon=11;
-        date.tm_mday=24;
+        date.tm_year=2027-1900;
+        date.tm_mon=0;
+        date.tm_mday=28;
         const auto reference=QzssDcr::utcEpoch(&date);
         count=0;
         bool trainingOnly=true;
@@ -24,7 +25,7 @@ public:
                 for (const char *c=line;*c;++c) {
                     if (!decoder->feed(*c,0,reference)) continue;
                     const auto &item=decoder->at(0);
-                    if (!item.training || count>=HISTORY_CAPACITY) {
+                    if (!item.training || count>=historyCapacity) {
                         trainingOnly=false;
                         continue;
                     }
@@ -44,7 +45,8 @@ public:
         verified=trainingOnly && mt43Frames==std::size(demoSentences) &&
                  mt44Frames==std::size(demoDcxSentences) &&
                  !decoder->badNmea && !decoder->badFrame && !decoder->failed &&
-                 count==22 && groupCount()==16;
+                 count==19+std::size(demoDcxSentences) &&
+                 groupCount()==13+std::size(demoDcxSentences);
         if (!verified) count=0;
     }
 };

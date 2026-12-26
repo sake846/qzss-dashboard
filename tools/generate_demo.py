@@ -1,7 +1,7 @@
 """Generate offline QZQSM fixtures independently of the firmware decoder.
 
-Cabinet Office QZSS, 2026-12-24, tables 2-1 through 2-7:
-https://qzss.go.jp/technical/dod/dc-report/isos7j000000nm5h-att/details_202612_r1.1.pdf
+Cabinet Office QZSS, 2027-01-28, tables 2-1 through 2-7:
+https://qzss.go.jp/technical/dod/dc-report/isos7j000000nm5h-att/details_202701.pdf
 Cabinet Office DCX, January 2027 test distribution:
 https://qzss.go.jp/technical/dod/dc-report/rnhmsi0000003kh5-att/dcx_test_data_details_202701.pdf
 Synthetic transport fields: SV 55, rotating preamble and Vn 1.
@@ -29,7 +29,7 @@ def field(bit, width, value):
 
 
 def event(bit, minute):
-    return field(bit, 16, 24 << 11 | (1 + minute // 60) << 6 | minute % 60)
+    return field(bit, 16, 28 << 11 | (1 + minute // 60) << 6 | minute % 60)
 
 
 def emit(hazard, minute, data):
@@ -47,21 +47,26 @@ def emit(hazard, minute, data):
     sentences.append(f"${body}*{checksum:02X}")
 
 
-def emit_dcx(provider, hazard, severity, instruction, area=0, towns=(), ellipse=None,
-             additional_ellipse=None, duration=0, minute=240):
-    """Reconstruct official MT44 test cases described in the Cabinet Office PDF."""
+def emit_dcx(provider, hazard, severity, instruction, area=0, towns=(), prefectures=(),
+             ellipse=None, additional_ellipse=None, duration=0, minute=240,
+             onset_week=0, evacuation_direction=0):
+    """Reconstruct one unique official MT44 test pattern from the Cabinet Office PDF."""
     preamble = (0x53, 0x9A, 0xC6)[len(dcx_sentences) % 3]
     data = (field(24, 2, 0) | field(26, 9, 111) | field(35, 5, provider) |
-            field(40, 7, hazard) | field(47, 2, severity) | field(50, 14, minute) |
-            field(64, 2, duration) | field(66, 1, 1) | field(70, 10, instruction))
-    if provider == 2:
+            field(40, 7, hazard) | field(47, 2, severity) | field(49, 1, onset_week) |
+            field(50, 14, minute) | field(64, 2, duration) | field(66, 1, 1) |
+            field(70, 10, instruction))
+    if provider in (2, 3):
         if towns:
             data |= field(146, 1, 1)
             for i, code in enumerate(towns[:4]):
                 data |= field(147 + i * 16, 16, code)
-        elif area == "all-prefectures":
-            for bit in range(147, 194):
-                data |= field(bit, 1, 1)
+        else:
+            codes = range(1, 48) if area == "all-prefectures" else prefectures
+            for code in codes:
+                if not 1 <= code <= 47:
+                    raise ValueError(f"Invalid prefecture code: {code}")
+                data |= field(194-code, 1, 1)
     elif area:
         data |= field(146, 16, area)
     if ellipse:
@@ -70,14 +75,14 @@ def emit_dcx(provider, hazard, severity, instruction, area=0, towns=(), ellipse=
         lon_code = round((longitude + 180.0) * 131071 / 360.0)
         data |= (field(80, 16, lat_code) | field(96, 17, lon_code) |
                  field(113, 5, major) | field(118, 5, minor) | field(123, 6, azimuth))
-        # Specific-setting mode 0 with no additional precision bits.
         data |= field(129, 2, 0)
     if additional_ellipse:
         latitude, longitude, major, minor, azimuth = additional_ellipse
         lat_code = round((latitude + 90.0) * 131071 / 180.0)
         lon_code = round((longitude - 45.0) * 131071 / 180.0)
-        data |= (field(162, 1, 1) | field(163, 17, lat_code) | field(180, 17, lon_code) |
-                 field(197, 5, major) | field(202, 5, minor) | field(207, 7, azimuth))
+        data |= (field(162, 1, evacuation_direction) | field(163, 17, lat_code) |
+                 field(180, 17, lon_code) | field(197, 5, major) |
+                 field(202, 5, minor) | field(207, 7, azimuth))
     frame = field(0, 8, preamble) | field(8, 6, 44) | data | field(214, 6, 1)
     assert frame & 0xFFFFFF == 0
     remainder = frame
@@ -85,7 +90,7 @@ def emit_dcx(provider, hazard, severity, instruction, area=0, towns=(), ellipse=
         remainder ^= 0x1864CFB << (remainder.bit_length() - 25)
     body = f"QZQSM,55,{(frame | remainder) << 2:063X}"
     checksum = reduce(xor, body.encode("ascii"))
-    dcx_sentences.append(f"${body}*{checksum:02X}")
+    dcx_sentences.append("$" + body + f"*{checksum:02X}")
 
 
 # Hyuga-nada earthquake, epicenter and observed intensities.
@@ -110,7 +115,7 @@ for minute in (15, 25, 35):
     emit(5, minute, data)
 
 # Table 2-3-1, Te column. Strip only the PDF layout whitespace.
-pdf = cache / "details_202612_r1.1.pdf"
+pdf = cache / "details_202701.pdf"
 if not pdf.exists():
     urlretrieve("https://qzss.go.jp/technical/dod/dc-report/isos7j000000nm5h-att/" + pdf.name, pdf)
 table = PdfReader(pdf).pages[16].extract_text()
@@ -144,12 +149,83 @@ for first in range(0, 14, 6):
 for minute, level in [(95, 2), (110, 1)]:
     emit(11, minute, field(53, 4, level) | field(57, 40, 830303020300))
 
-# Cabinet Office, January 2027 DCX test distribution: representative MT44
-# cases from L-Alert, J-Alert, and municipality scenarios (A1 = Test).
-emit_dcx(1, 60, 3, 0, area=13101, duration=3)  # Telephone line outage, Chiyoda Ward.
-emit_dcx(2, 113, 0, 136, towns=(1101, 13101, 27100, 47201))  # J-Alert test.
-emit_dcx(4, 74, 3, 126, area=13201, ellipse=(35.66, 139.32, 9, 7, 8),
-         additional_ellipse=(35.67, 139.31, 6, 5, 30), duration=3)  # Hachioji rainfall.
+# Cabinet Office, January 2027 DCX test distribution.
+# Include each unique MT44 payload pattern once; identical four-second retransmissions
+# are omitted because the live receiver de-duplicates them.
+dcx_week_minute = 3*24*60 + 60  # Thursday 01:00 UTC, the second scheduled run.
+l_alert_areas = [1101, 13101, 27100, 47201]
+l_alert_centres = [
+    (43.055, 141.345), (35.694, 139.753),
+    (34.693, 135.502), (26.212, 127.681),
+]
+for scenario_start, hazards in [(dcx_week_minute, range(1, 61)),
+                                 (dcx_week_minute+30, range(61, 114))]:
+    for index, hazard in enumerate(hazards):
+        cycle = index // 15
+        area = l_alert_areas[cycle]
+        ellipse = None
+        if hazard >= 61:
+            latitude, longitude = l_alert_centres[cycle]
+            ellipse = (latitude, longitude, 19, 18, 0)
+        emit_dcx(1, hazard, cycle, 0, area=area, ellipse=ellipse, duration=3,
+                 minute=scenario_start + index//2)
+
+# J-Alert: 10 guidance values, 10 prefecture masks, and 4 municipality lists,
+# once for FDMA and once for Related Ministries.
+prefecture_masks = [
+    (1,), (2, 3, 4, 5, 6, 7), (8, 9, 10, 11, 12, 13, 14),
+    (15, 16, 17, 18, 19, 20), (21, 22, 23, 24),
+    (25, 26, 27, 28, 29, 30), (31, 32, 33, 34, 35),
+    (36, 37, 38, 39), (40, 41, 42, 43, 44, 45, 46), (47,),
+]
+municipality_lists = [(1101,), (1101, 13101), (1101, 13101, 27100),
+                      (1101, 13101, 27100, 47201)]
+j_alert_guidance = [0, 128, 129, 130, 131, 132, 133, 134, 135, 136]
+for provider, scenario_start in [(2, dcx_week_minute+60),
+                                  (3, dcx_week_minute+75)]:
+    for index, instruction in enumerate(j_alert_guidance):
+        if instruction == 0:
+            hazard, severity = 95, 3
+        elif instruction == 136:
+            hazard, severity = 113, 0
+        else:
+            hazard, severity = 8, 3
+        emit_dcx(provider, hazard, severity, instruction, area="all-prefectures",
+                 minute=scenario_start + index//2)
+    for index, mask in enumerate(prefecture_masks):
+        emit_dcx(provider, 113, 0, 136, prefectures=mask,
+                 minute=scenario_start + (10+index)//2)
+    for index, towns in enumerate(municipality_lists):
+        emit_dcx(provider, 113, 0, 136, towns=towns,
+                 minute=scenario_start + (20+index)//2)
+
+# Municipality scenarios 3.1 and 3.2: three hazards, ten guidance values,
+# four severity/area blocks, and (for 3.1) both additional-area directions.
+municipality_areas = [1202, 13201, 27140, 47382]
+municipality_centres = [
+    (41.768, 140.728), (35.666, 139.316),
+    (34.573, 135.483), (24.467, 123.008),
+]
+municipality_hazards = [68, 74, 82]
+municipality_guidance = [0, 1, 126, 257, 258, 515, 516, 773, 774, 775]
+for scenario_start, has_additional_area in [
+        (dcx_week_minute+90, True), (dcx_week_minute+105, False)]:
+    for index in range(24):
+        cycle = index // 6
+        latitude, longitude = municipality_centres[cycle]
+        extra = None
+        if has_additional_area:
+            extra = (latitude+0.006, longitude+0.006, 6, 5, 0)
+        emit_dcx(
+            4, municipality_hazards[index % 3], cycle,
+            municipality_guidance[index % len(municipality_guidance)],
+            area=municipality_areas[cycle],
+            ellipse=(latitude, longitude, 12, 10, 0),
+            additional_ellipse=extra, duration=3,
+            minute=scenario_start + index//2,
+            evacuation_direction=index % 2 if has_additional_area else 0)
+
+assert len(dcx_sentences) == 209
 
 header = """// Generated by tools/generate_demo.py. Reconstructed test data, not live reception.
 #pragma once

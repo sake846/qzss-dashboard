@@ -101,14 +101,18 @@ int main() {
     };
     assert(!replay(demoSentences[6]));
     demo.load();
-    assert(demo.verified && demo.validFrames==45);
+    assert(demo.verified && demo.mt43Frames==45 && demo.mt44Frames==209);
     demo.load();
-    assert(demo.verified && demo.count==19 && demo.groupCount()==13);
+    assert(demo.verified && demo.count==228 && demo.groupCount()==222 && demo.mt44Frames==209);
     for (unsigned i=0;i<demo.count;++i) {
         const auto &item=demo.at(i);
-        assert(item.training && item.text.find("訓練")!=std::string::npos);
-        assert(item.text.find("12/24")!=std::string::npos);
-        assert(QzssDcr::getBits(item.frame,14,3)==7);
+        assert(item.training);
+        if (item.dcx) assert(item.text.find("DCX /")!=std::string::npos);
+        else {
+            assert(item.text.find("訓練")!=std::string::npos);
+            assert(item.text.find("01/28")!=std::string::npos);
+            assert(QzssDcr::getBits(item.frame,14,3)==7);
+        }
         assert(validL1s(item.frame) && item.sv==1);
     }
     assert(demo.at(0).text.find("10:00")!=std::string::npos);

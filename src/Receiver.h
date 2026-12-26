@@ -337,13 +337,15 @@ struct Report {
 
 class ReportList {
 protected:
-    static constexpr unsigned HISTORY_CAPACITY=32;
-    Report history[HISTORY_CAPACITY]{};
+    static constexpr unsigned DEFAULT_HISTORY_CAPACITY=32;
+    std::vector<Report> history;
+    unsigned historyCapacity;
     unsigned head=0;
 public:
+    explicit ReportList(unsigned capacity=DEFAULT_HISTORY_CAPACITY):history(capacity),historyCapacity(capacity) {}
     unsigned count=0;
     uint16_t displayMask=0xffff;
-    const Report &at(unsigned offset) const { return history[(head + offset) % HISTORY_CAPACITY]; }
+    const Report &at(unsigned offset) const { return history[(head + offset) % historyCapacity]; }
 
     static bool enabled(uint16_t mask,const Report &report) {
         const unsigned bit=report.dcx?15:report.hazard;
@@ -432,9 +434,9 @@ public:
         displayMask = mask;
         unsigned kept=0;
         for (unsigned i=0;i<count;++i) {
-            auto &r=history[(head+i)%HISTORY_CAPACITY];
+            auto &r=history[(head+i)%historyCapacity];
             if (!enabled(mask,r)) continue;
-            if (kept!=i) history[(head+kept)%HISTORY_CAPACITY]=std::move(r);
+            if (kept!=i) history[(head+kept)%historyCapacity]=std::move(r);
             ++kept;
         }
         count=kept;
@@ -466,7 +468,7 @@ class Receiver : public ReportList {
         if (!(displayMask&(uint16_t{1}<<15))) return false;
         const auto id=QzssDcr::reportId(frame);
         for (unsigned i=0;i<count;++i) if (at(i).id==id) {
-            ++history[(head+i)%HISTORY_CAPACITY].repeats;
+            ++history[(head+i)%historyCapacity].repeats;
             return false;
         }
         std::string body;
@@ -476,8 +478,8 @@ class Receiver : public ReportList {
             ++failed;
             return false;
         }
-        head=(head+HISTORY_CAPACITY-1)%HISTORY_CAPACITY;
-        if (count<HISTORY_CAPACITY) ++count;
+        head=(head+historyCapacity-1)%historyCapacity;
+        if (count<historyCapacity) ++count;
         auto &report=history[head];
         report={};
         report.id=id;
@@ -531,7 +533,7 @@ public:
         auto id = reportId(frame);
         for (unsigned i = 0; i < count; ++i) {
             if (at(i).id == id) {
-                ++history[(head + i) % HISTORY_CAPACITY].repeats;
+                ++history[(head + i) % historyCapacity].repeats;
                 return false;
             }
         }
@@ -546,8 +548,8 @@ public:
             ++failed;
             return false;
         }
-        head = (head + HISTORY_CAPACITY - 1) % HISTORY_CAPACITY;
-        if (count < HISTORY_CAPACITY) ++count;
+        head = (head + historyCapacity - 1) % historyCapacity;
+        if (count < historyCapacity) ++count;
         auto &report = history[head];
         report = {id, issueGroupKey(frame), hazard, sv, 1, getBits(frame, 14, 3) == 7,
                   receiverTime(), std::move(body), MapOverlayBuilder::decode(frame,hazard)};

@@ -166,8 +166,8 @@ public:
             for (unsigned i=0;i<count;++i) if (history[i].id==r.id) return false;
             unsigned pos=0;
             if (r.training) while (pos<count && !history[pos].training) ++pos;
-            if (pos==HISTORY_CAPACITY) return false;
-            if (count<HISTORY_CAPACITY) ++count;
+            if (pos==historyCapacity) return false;
+            if (count<historyCapacity) ++count;
             for (unsigned i=count-1;i>pos;--i) history[i]=std::move(history[i-1]);
             history[pos]=std::move(r);
             return true;
@@ -192,8 +192,8 @@ public:
         // Keep real bulletins first, including when the live list fills up.
         unsigned pos=0;
         if (r.training) while (pos<n && !history[pos].training) ++pos;
-        if (pos==HISTORY_CAPACITY) return false;
-        count=n<HISTORY_CAPACITY?n+1:HISTORY_CAPACITY;
+        if (pos==historyCapacity) return false;
+        count=n<historyCapacity?n+1:historyCapacity;
         for (unsigned i=count-1;i>pos;--i) history[i]=std::move(history[i-1]);
         r.groupKey=r.hazard+(r.training?16:0);
         history[pos]=std::move(r);
