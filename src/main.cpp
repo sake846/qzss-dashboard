@@ -2857,6 +2857,7 @@ void loop() {
             if (demo) demo=false;
             else browsing=!browsing;
             selectReport(0);
+            markDirty(renderStatus);
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             markDirty();
