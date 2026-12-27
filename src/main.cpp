@@ -2837,8 +2837,7 @@ void loop() {
         tapActionPendingRelease=false;
     } else if (swipeArea && touch.wasReleased() &&
         (abs(dx)>=touchSwipeThreshold || abs(dy)>=touchSwipeThreshold)) {
-        if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextGroup:Move::previousGroup);
-        else if (abs(dy)*2>=abs(dx)*3) navigate(dy<0?Move::nextPage:Move::previousPage);
+        if (abs(dx)*2>=abs(dy)*3) navigate(dx<0?Move::nextPage:Move::previousPage);
     } else if (!tapActionPendingRelease &&
                ((touch.wasPressed() && !swipeArea) ||
                 (touch.wasReleased() && (!swipeArea || (abs(dx)<=touchTapSlop && abs(dy)<=touchTapSlop))))) {
