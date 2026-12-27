@@ -38,10 +38,12 @@ PORT.Aに個別配線する場合は、GNSSユニットの電源電圧とピン�
 
 | GNSSモジュール | 災危通報の入力 |
 | --- | --- |
-| AT6668 | QZQSM |
+| AT6668 | QZQSM（MT43のみ） |
 | u-blox M10 | UBX-RXM-SFRBX |
 | Airoha AG3335 | AirohaのL1Sバイナリ出力 |
 | その他の標準NMEA出力機器 | 測位と時刻同期 |
+
+**AT6668の制約:** AT6668で受信できる災危通報はDCR（MT43）のみです。拡張災危通報DCX（MT44）は受信できません。
 
 災危通報を受信するには、機種に応じた **QZSS L1Sの受信と電文出力** が必要です。機種名が同じでも、GNSS側のファームウェアや出力設定によっては測位だけが使える場合があります。AT6668の参考機種と更新方法は、M5Stackの資料を参照してください。[Unit GPS SMA](https://docs.m5stack.com/en/unit/Unit_GPS_SMA) · [AT6668のファームウェア更新](https://docs.m5stack.com/en/guide/common/at6668_internal_fw_upgrade)
 
