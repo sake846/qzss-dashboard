@@ -489,6 +489,10 @@ class Receiver : public ReportList {
     Qzqsm::Parser parser;
     Qzqsm::Message msg;
     QzssDcr::NankaiPages pending[2]{};
+    uint32_t frameSerial=0;
+    uint64_t lastFrameId=0;
+    unsigned lastFrameRepeats=0;
+    bool lastFrameAccepted=false, lastFrameDuplicate=false;
     static uint64_t issueGroupKey(const uint8_t *frame) {
         const unsigned month=QzssDcr::getBits(frame,21,4);
         const unsigned day=QzssDcr::getBits(frame,25,5);
@@ -508,8 +512,11 @@ class Receiver : public ReportList {
         if (!QzssDcx::decode(frame,decoded)) { ++failed; return false; }
         if (!(displayMask&dcxFilterBit(decoded.provider))) return false;
         const auto id=QzssDcr::reportId(frame);
+        lastFrameId=id;
         for (unsigned i=0;i<count;++i) if (at(i).id==id) {
-            ++history[(head+i)%historyCapacity].repeats;
+            auto &duplicate=history[(head+i)%historyCapacity];
+            lastFrameDuplicate=true;
+            lastFrameRepeats=++duplicate.repeats;
             return false;
         }
         std::string body;
@@ -544,6 +551,7 @@ class Receiver : public ReportList {
         report.dcxDuration=static_cast<uint8_t>(decoded.duration);
         report.dcxCleared=decoded.cleared;
         report.dcxTargetKey=QzssDcx::targetKey(decoded);
+        lastFrameAccepted=true;
         return true;
     }
 
@@ -551,13 +559,59 @@ public:
     unsigned qsm = 0, valid = 0, mt43 = 0, mt44 = 0, badNmea = 0, badFrame = 0, failed = 0;
     unsigned sv = 0, mt = 0;
     uint32_t lastValid = 0, lastQsm = 0, lastMt43 = 0, lastMt44 = 0;
+    uint32_t processedFrameSerial() const { return frameSerial; }
+    uint64_t processedFrameId() const { return lastFrameId; }
+    unsigned processedFrameRepeats() const { return lastFrameRepeats; }
+    bool processedFrameAccepted() const { return lastFrameAccepted; }
+    bool processedFrameDuplicate() const { return lastFrameDuplicate; }
+
+    void resetInput() {
+        parser=Qzqsm::Parser{};
+        msg={};
+        pending[0]={};
+        pending[1]={};
+        lastFrameId=0;
+        lastFrameRepeats=0;
+        lastFrameAccepted=lastFrameDuplicate=false;
+    }
+
+    bool importDecoded(Report report) {
+        if (!enabled(displayMask,report)) return false;
+        for (unsigned i=0;i<count;++i) {
+            if (at(i).id==report.id) {
+                auto &duplicate=history[(head+i)%historyCapacity];
+                ++duplicate.repeats;
+                return false;
+            }
+        }
+        invalidateGroups();
+        head=(head+historyCapacity-1)%historyCapacity;
+        if (count<historyCapacity) ++count;
+        history[head]=std::move(report);
+        return true;
+    }
+
+    bool importRepeat(uint64_t id,unsigned repeats) {
+        for (unsigned i=0;i<count;++i) {
+            auto &report=history[(head+i)%historyCapacity];
+            if (report.id!=id) continue;
+            report.repeats=std::max(report.repeats,repeats);
+            return true;
+        }
+        return false;
+    }
+
     // Accept an already reconstructed L1S frame from binary GNSS protocols.
     bool feedFrame(const uint8_t *frame, unsigned satelliteId, uint32_t now, time_t reference=0) {
         using namespace QzssDcr;
+        lastFrameId=0;
+        lastFrameRepeats=0;
+        lastFrameAccepted=lastFrameDuplicate=false;
         if (!frame || !satellite(satelliteId) || !validL1s(frame)) {
             ++badFrame;
             return false;
         }
+        ++frameSerial;
         ++valid;
         lastValid = now;
         sv = satellite(satelliteId);
@@ -565,7 +619,8 @@ public:
         if (mt==44) {
             ++mt44;
             lastMt44=now;
-            return receiveDcx(frame,now);
+            lastFrameAccepted=receiveDcx(frame,now);
+            return lastFrameAccepted;
         }
         if (mt != 43) return false;
         ++mt43;
@@ -573,9 +628,12 @@ public:
         const uint8_t hazard = static_cast<uint8_t>(getBits(frame, 17, 4));
         if (!(displayMask & (1u << hazard))) return false;
         auto id = reportId(frame);
+        lastFrameId=id;
         for (unsigned i = 0; i < count; ++i) {
             if (at(i).id == id) {
-                ++history[(head + i) % historyCapacity].repeats;
+                auto &duplicate=history[(head+i)%historyCapacity];
+                lastFrameDuplicate=true;
+                lastFrameRepeats=++duplicate.repeats;
                 return false;
             }
         }
@@ -602,6 +660,7 @@ public:
         report.instructions=std::move(instructions);
         report.targets=std::move(targets);
         report.regionGroups=std::move(regionGroups);
+        lastFrameAccepted=true;
         return true;
     }
 
