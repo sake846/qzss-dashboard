@@ -1119,6 +1119,51 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                     atLineStart=true;
                     continue;
                 }
+                if (report.dcx && !report.targets.empty() &&
+                    std::find(report.targets.begin(),report.targets.end(),body.substr(0,body.find('\n'))) !=
+                        report.targets.end()) {
+                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    const bool prefectureTargets=report.map.prefectures && report.map.details.empty();
+                    const unsigned columns=prefectureTargets?3:2;
+                    const int columnWidth=prefectureTargets?150:marineColumnWidth;
+                    const auto regionRows=layoutRegionNames(report.targets,[](const std::string &value) {
+                        return lcd().textWidth(value.c_str());
+                    },columnWidth,482,columns);
+                    auto addHeading=[&](bool continued) {
+                        if (lines.size()%rowsPerPage==rowsPerPage-1) finishPage(lines,rowsPerPage);
+                        lines.push_back({continued?"対象地域（続き）":"対象地域",true,headingColor});
+                        lines.back().sectionLabel=true;
+                    };
+                    addHeading(false);
+                    for (const auto &region:regionRows) {
+                        if (lines.size()%rowsPerPage==0) addHeading(true);
+                        lines.push_back({region.cells[0],false});
+                        lines.back().right=region.cells[1];
+                        lines.back().third=region.cells[2];
+                        lines.back().eewColumns=columns==3 && !region.fullWidth;
+                        lines.back().region=true;
+                        lines.back().continuation=region.continuation;
+                        lines.back().paragraphStart=paragraphStart;
+                        paragraphStart=false;
+                    }
+                    size_t consumed=0;
+                    auto remaining=body;
+                    while (!remaining.empty()) {
+                        const auto end=remaining.find('\n');
+                        const auto name=remaining.substr(0,end);
+                        if (std::find(report.targets.begin(),report.targets.end(),name)==report.targets.end()) break;
+                        if (end==remaining.npos) {
+                            consumed+=remaining.size();
+                            break;
+                        }
+                        consumed+=end+1;
+                        remaining.remove_prefix(end+1);
+                    }
+                    body.remove_prefix(consumed);
+                    title=false;
+                    atLineStart=true;
+                    continue;
+                }
                 const auto raw=body.substr(0,body.find('\n'));
                 if (raw.empty()) paragraphStart=true;
                 if (!report.dcx && report.hazard==1 &&
@@ -1942,8 +1987,7 @@ void drawJapanMap() {
                 px=x; py=y;
             }
             const unsigned p=ring.prefecture-1;
-            paint(mapLand,prefectureFill(p),dcx?&prefecturePins[p]:nullptr);
-            if (dcx && prefecturePins[p].width) prefecturePins[p].color=prefectureStroke(p);
+            paint(mapLand,prefectureFill(p));
         }
         for (auto area:combined.details) {
             const auto hazard=area->key/10000000;
@@ -2040,8 +2084,7 @@ void drawJapanMap() {
             return detailed?mapPrefecture:0u;
         });
     }
-    for (const auto &pin:prefecturePins)
-        if (pin.width) drawMarkerAt(pin.x,pin.y,pin.color,true);
+
     for (const auto &pin:detailPins)
         drawMarkerAt(pin.x,pin.y,pin.color,true);
     const unsigned coordinateCount=!category && view().count?view().groupCoordinateCount(selected):0;
