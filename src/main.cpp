@@ -2551,7 +2551,8 @@ void drawReport() {
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name) {
                     if (name.empty()) return;
-                    lcd().fillCircle(x+8,y+14,4,ink);
+                    const uint32_t markerColor=line.color?line.color:ink;
+                    lcd().fillCircle(x+8,y+14,4,markerColor);
                     label(x+20,y+4,name.c_str(),ink,24);
                 };
                 drawArea(px+16,line.text);
@@ -2561,18 +2562,20 @@ void drawReport() {
             }
             if (!line.right.empty()) {
                 auto drawArea=[&](int x,const std::string &name) {
-                    lcd().fillCircle(x+8,y+15,4,ink);
+                    const uint32_t markerColor=line.color?line.color:ink;
+                    lcd().fillCircle(x+8,y+15,4,markerColor);
                     label(x+20,y+3,name.c_str(),ink,24);
                 };
                 drawArea(px+16,line.text);
                 drawArea(px+270,line.right);
                 continue;
             }
-            const uint32_t color=line.color && line.stamp.empty() && !category?line.color:ink;
+            // Body copy stays white; severity colors identify headings and markers.
+            const uint32_t markerColor=line.color?line.color:ink;
             const bool bulleted=line.region || line.color;
-            if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+14,4,color);
+            if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+14,4,markerColor);
             const int x=bulleted?px+36:cardX+9;
-            label(x,y+3,line.text.c_str(),color,fullWidth?32:24);
+            label(x,y+3,line.text.c_str(),ink,fullWidth?32:24);
             if (!line.stamp.empty() && !line.continuation) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
                 const int stampX=cardX+cardWidth-lcd().textWidth(line.stamp.c_str());
