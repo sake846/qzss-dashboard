@@ -2857,7 +2857,6 @@ void loop() {
             if (demo) demo=false;
             else browsing=!browsing;
             selectReport(0);
-            markDirty();
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
             markDirty();
@@ -2867,6 +2866,8 @@ void loop() {
         if (touch.wasPressed()) tapActionPendingRelease=true;
     }
     uint64_t previous=browsing && rx.count?rx.groupKey(selected):0;
+    const unsigned previousPage=page;
+    bool liveRefreshPending=false,focusLiveRefresh=false,browsingRefreshPending=false;
     if (gpsReady && millis()-lastByte>=gnssSilenceMs && !gnssStream().available()) {
         // Give USB recovery its timed poll before discarding the active port.
         if (gnssPort!=GnssPort::Usb || usbRecovery==UsbRecovery::Retried)
@@ -2900,24 +2901,26 @@ void loop() {
         if (newReport) {
             if (pageCountSource==&rx) pageCountsDirty=true;
             const auto &incoming=rx.at(0);
-            Serial.println(incoming.text.c_str());
+            Serial.printf("[qzss] report hazard=%u bytes=%u\n",incoming.hazard,
+                          static_cast<unsigned>(incoming.text.size()));
             if (live.add(incoming,lastByte,rx)) {
                 if (!incoming.training && incoming.dcx && incoming.dcxCleared) {
                     const bool fixed=gpsFix && millis()-lastFix<fixTimeout;
                     if (updateSound!=UpdateSound::Off &&
                         (updateSound!=UpdateSound::Local || (fixed && localTarget(incoming)))) playUpdateSound();
                 } else if (!incoming.training) soundNewReport(live.at(0));
-                refreshLive(!incoming.training && ReportList::enabled(displayMask,incoming));
+                liveRefreshPending=true;
+                focusLiveRefresh|=!incoming.training && ReportList::enabled(displayMask,incoming);
             }
-            if (browsing) {
-                unsigned pos=0;
-                while (pos<rx.groupCount() && rx.groupKey(pos)!=previous) ++pos;
-                unsigned oldPage=page;
-                selectReport(pos<rx.groupCount()?pos:0);
-                previous=rx.groupKey(selected);
-                if (pos<rx.groupCount() && oldPage*pageRows()<lines.size()) page=oldPage;
-            }
+            browsingRefreshPending|=browsing;
         }
+    }
+    if (liveRefreshPending) refreshLive(focusLiveRefresh);
+    if (browsingRefreshPending) {
+        unsigned pos=0;
+        while (pos<rx.groupCount() && rx.groupKey(pos)!=previous) ++pos;
+        selectReport(pos<rx.groupCount()?pos:0);
+        if (pos<rx.groupCount() && previousPage*pageRows()<lines.size()) page=previousPage;
     }
     if (mapFrameReady && !settingsMode && !isNankaiGroup(selected)) {
         bool moved=mapFrameGpsValid!=gpsFix;
