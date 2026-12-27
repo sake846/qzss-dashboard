@@ -73,7 +73,9 @@ PlatformIOの通常の書き込みは、本体のアプリとパーティショ�
 
 ### Web Flasher
 
-書き込み先は既存の [Meshtastic Web Flasher](https://sake846.github.io/meshtastic/) に一本化しています。Tab5向けファームウェアも書けるESP32用の汎用ページで、単体アプリの `firmware.bin` は `0x10000`、結合イメージの `firmware.factory.bin` は `0x0` に自動設定されます。画面に表示されるファイル名と書き込み先を確認してください。
+書き込み先は既存の [Meshtastic Web Flasher](https://sake846.github.io/meshtastic/) に一本化しています。**PC版Google Chromeでアクセスしてください。** EdgeではMicrosoft Defender SmartScreenに危険なページとしてブロックされるため、警告画面で続行しないでください。
+
+Tab5向けファームウェアも書けるESP32用の汎用ページで、単体アプリの `firmware.bin` は `0x10000`、結合イメージの `firmware.factory.bin` は `0x0` に自動設定されます。画面に表示されるファイル名と書き込み先を確認してください。
 
 通常更新は `firmware.bin` を選び、`Erase All` をオフにします。既存のブートローダー、パーティション、設定を保持します。初回導入や復旧で `firmware.factory.bin` を使うと、ブートローダーとパーティションも更新し、保存済み設定は初期化されます。
 
