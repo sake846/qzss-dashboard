@@ -71,6 +71,10 @@ PlatformIOの通常の書き込みは、本体のアプリとパーティショ�
 
 ビルド結果は `.pio/build/tab5/` に出力されます。`firmware.bin` はアプリ単体、`firmware.factory.bin` はブートローダーとパーティションテーブルを含む結合イメージです。通常は上記のPlatformIOの書き込みコマンドを使います。
 
+### Web Flasher（GitHub Pages）
+
+ブラウザーから書き込むページは [webflasher](webflasher/) です。`main`へpushするとGitHub ActionsからGitHub Pagesへ公開します。初回はリポジトリの **Settings → Pages → Source** を **GitHub Actions** に設定してください。`firmware.bin` は設定を保持する通常更新、`firmware.factory.bin` は設定を初期化する復旧用です。Flashアドレスはページが種類に合わせて設定します。書き込みライブラリはEspressifの `esptool-js` をunpkg.comから読み込むためインターネット接続が必要です。
+
 ## 3. デモを試す・実受信を確認する
 
 **デモで試す:** 起動後に **設定 → デモ開始** をタップします。2027年1月版の公式試験資料から再構成したDCRとDCXを確認できます。上部の **デモ終了** で通常画面に戻ります。デモの試験電文は実受信履歴に入らず、通知音も鳴りません。デモ中も実受信は続き、表示対象の実通報を受け取ると通常画面に戻ります。[DCRの試験用データ配信](https://qzss.go.jp/technical/dod/dc-report/test-data-distribution.html) · [DCXの試験用データ配信](https://qzss.go.jp/technical/dod/dc-report/dcx-test-data-distribution.html)
