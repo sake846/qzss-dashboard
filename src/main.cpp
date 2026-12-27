@@ -2716,6 +2716,7 @@ void setup() {
     cfg.output_power=false;
     M5.begin(cfg);
     Serial.begin(115200);
+    if (!rx.setCapacity(128)) Serial.println("[qzss] history allocation failed; using 32 entries");
     preferences.begin("qzss-dcr",false);
     const auto portMode=preferences.getUChar("gnssPort",0);
     if (portMode<std::size(gnssPortLabels)) gnssPortMode=static_cast<GnssPortMode>(portMode);

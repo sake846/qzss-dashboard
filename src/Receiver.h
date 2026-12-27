@@ -390,6 +390,14 @@ private:
     }
 public:
     explicit ReportList(unsigned capacity=DEFAULT_HISTORY_CAPACITY):history(capacity),historyCapacity(capacity) {}
+    bool setCapacity(unsigned capacity) {
+        if (!capacity || count) return false;
+        try { history.resize(capacity); } catch (...) { return false; }
+        historyCapacity=capacity;
+        head=0;
+        invalidateGroups();
+        return true;
+    }
     unsigned count=0;
     uint32_t displayMask=0xffffffffu;
     const Report &at(unsigned offset) const { return history[(head + offset) % historyCapacity]; }
