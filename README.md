@@ -71,9 +71,11 @@ PlatformIOの通常の書き込みは、本体のアプリとパーティショ�
 
 ビルド結果は `.pio/build/tab5/` に出力されます。`firmware.bin` はアプリ単体、`firmware.factory.bin` はブートローダーとパーティションテーブルを含む結合イメージです。通常は上記のPlatformIOの書き込みコマンドを使います。
 
-### Web Flasher（GitHub Pages）
+### Web Flasher
 
-ブラウザーから書き込むページは [webflasher](webflasher/) です。`main`へpushするとGitHub ActionsからGitHub Pagesへ公開します。初回はリポジトリの **Settings → Pages → Source** を **GitHub Actions** に設定してください。`firmware.bin` は設定を保持する通常更新、`firmware.factory.bin` は設定を初期化する復旧用です。Flashアドレスはページが種類に合わせて設定します。書き込みライブラリはEspressifの `esptool-js` をunpkg.comから読み込むためインターネット接続が必要です。
+書き込み先は既存の [Meshtastic Web Flasher](https://sake846.github.io/meshtastic/) に一本化しています。Tab5向けファームウェアも書けるESP32用の汎用ページで、単体アプリの `firmware.bin` は `0x10000`、結合イメージの `firmware.factory.bin` は `0x0` に自動設定されます。画面に表示されるファイル名と書き込み先を確認してください。
+
+通常更新は `firmware.bin` を選び、`Erase All` をオフにします。既存のブートローダー、パーティション、設定を保持します。初回導入や復旧で `firmware.factory.bin` を使うと、ブートローダーとパーティションも更新し、保存済み設定は初期化されます。
 
 ## 3. デモを試す・実受信を確認する
 
