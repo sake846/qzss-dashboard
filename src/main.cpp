@@ -1972,6 +1972,36 @@ uint32_t displayColor(RegionalDisplay::Category category) {
     return color?color:infoBlue;
 }
 
+uint32_t reportGroupPriorityColor() {
+    if (!view().count) return muted;
+    if (useTrainingColors(view().groupMember(selected,0))) return muted;
+    uint32_t color=0;
+    for (const auto &warning:warnings)
+        color=strongerColor(color,categoryColor(warning.category));
+    for (unsigned i=0;i<view().groupSize(selected);++i) {
+        const auto &report=view().groupMember(selected,i);
+        if (!report.dcx && !warnings.empty() && (report.hazard==10 || report.hazard==14)) continue;
+        color=strongerColor(color,reportHeadingColor(report));
+    }
+    return color?color:infoBlue;
+}
+
+uint32_t reportClassificationColor() {
+    if (!view().count) return muted;
+    if (useTrainingColors(view().groupMember(selected,0))) return muted;
+    uint32_t color=0;
+    for (unsigned i=0;i<view().groupSize(selected);++i) {
+        const auto &report=view().groupMember(selected,i);
+        if (report.dcx) continue;
+        switch (QzssDcr::getBits(report.frame,14,3)) {
+        case 1: color=strongerColor(color,warningRed); break;
+        case 2: color=strongerColor(color,advisoryGold); break;
+        case 3: color=strongerColor(color,infoBlue); break;
+        }
+    }
+    return color?color:reportGroupPriorityColor();
+}
+
 void drawJapanMap() {
     const bool subdued=view().count && useTrainingColors(view().groupMember(selected,0));
     const auto category=currentCategory();
@@ -2400,6 +2430,7 @@ void drawReport() {
             section=&item;
         }
         const uint32_t accent=category?displayColor(category):section?section->color:displayColor(category);
+        const uint32_t titleAccent=reportClassificationColor();
         char s[112];
         std::string heading;
         if (category) heading=lines[first].text;
@@ -2412,12 +2443,12 @@ void drawReport() {
         }
         const int cardX=px+16,cardWidth=pw-32;
         const int titleX=cardX+16,headingWidth=cardWidth-32;
-        lcd().fillRoundRect(cardX,76,cardWidth,54,10,tintedPanel(accent,4));
-        lcd().fillRoundRect(cardX+5,85,4,36,2,accent);
+        lcd().fillRoundRect(cardX,76,cardWidth,54,10,tintedPanel(titleAccent,4));
+        lcd().fillRoundRect(cardX+5,85,4,36,2,titleAccent);
         lcd().setFont(&fonts::lgfxJapanGothic_32);
         if (lcd().textWidth(heading.c_str())<=headingWidth-1) {
-            label(titleX,87,heading.c_str(),accent,32);
-            label(titleX+1,87,heading.c_str(),accent,32);
+            label(titleX,87,heading.c_str(),titleAccent,32);
+            label(titleX+1,87,heading.c_str(),titleAccent,32);
         } else {
             auto wrapped=headerLines(heading,headingWidth-1);
             if (wrapped.size()>2) {
@@ -2433,8 +2464,8 @@ void drawReport() {
             for (unsigned i=0;i<wrapped.size();++i) {
                 const auto &text=wrapped[i].cells[0];
                 const int y=wrapped.size()==1?91:79+i*24;
-                label(titleX,y,text.c_str(),accent,24);
-                label(titleX+1,y,text.c_str(),accent,24);
+                label(titleX,y,text.c_str(),titleAccent,24);
+                label(titleX+1,y,text.c_str(),titleAccent,24);
             }
         }
 
