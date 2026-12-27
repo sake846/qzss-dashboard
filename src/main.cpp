@@ -69,6 +69,9 @@ M5Canvas mapBackground(&M5.Display);
 bool mapBackgroundAvailable=false, mapBackgroundReady=false;
 M5Canvas mapFrame(&M5.Display);
 bool mapFrameAvailable=false, mapFrameReady=false, mapFrameDirty=true, mapFrameGpsValid=false;
+M5Canvas municipalLayer(&M5.Display);
+bool municipalLayerAvailable=false,municipalLayerReady=false;
+double municipalLayerLatitude=0,municipalLayerLongitude=0,municipalLayerHeight=0;
 double mapFrameGpsLatitude=0,mapFrameGpsLongitude=0;
 double mapFitGpsLatitude=0,mapFitGpsLongitude=0;
 bool viewportFollowsGps=true;
@@ -1570,6 +1573,35 @@ bool pointInArea(const JmaAreas::Area &area,double latitude,double longitude) {
     return inside;
 }
 
+bool pointInAreaNear(const JmaAreas::Area &area,double latitude,double longitude) {
+    const double latitudes[]={latitude,latitude+0.003,latitude-0.003,latitude,latitude};
+    const double longitudes[]={longitude,longitude,longitude,longitude+0.003,longitude-0.003};
+    bool active[5]{},inside[5]{};
+    bool anyActive=false;
+    for (unsigned i=0;i<5;++i) {
+        const double x=(longitudes[i]-136.0)*1000.0;
+        const double y=(latitudes[i]-35.0)*1000.0;
+        active[i]=x>=area.minX && x<=area.maxX && y>=area.minY && y<=area.maxY;
+        anyActive|=active[i];
+    }
+    if (!anyActive) return false;
+    double previousLatitude=0,previousLongitude=0;
+    visitArea(area,[&](double lat,double lon,bool first) {
+        if (first) {
+            previousLatitude=lat;
+            previousLongitude=lon;
+            return;
+        }
+        for (unsigned i=0;i<5;++i)
+            if (active[i] && crossesRayAt(previousLatitude,previousLongitude,lat,lon,latitudes[i],longitudes[i]))
+                inside[i]=!inside[i];
+        previousLatitude=lat;
+        previousLongitude=lon;
+    });
+    for (bool found:inside) if (found) return true;
+    return false;
+}
+
 void fitReportTargets(const MapOverlay *regionalMap) {
     constexpr double padding=18.0;
     double south=0,north=0,west=0,east=0;
@@ -1743,32 +1775,57 @@ void drawLandBackground() {
 }
 
 void drawMunicipalBoundaries() {
+    constexpr uint32_t transparentMagenta=0xff00ff;
     // Use the final zoom, including changes made to fit the report targets.
     if (viewport.height>4.0) return;
-    // Reject off-screen segments in the JMA data's native millidegrees.
-    const int cx=std::lround((mapLongitude(viewport.lon)-136.0)*1000);
-    const int cy=std::lround((viewport.lat-35.0)*1000);
-    const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
-    const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
-    auto drawArea=[&](const JmaAreas::Area &area) {
-        if (area.maxX<cx-halfWidth || area.minX>cx+halfWidth ||
-            area.maxY<cy-halfHeight || area.minY>cy+halfHeight) return;
-        int prevX=0,prevY=0;
-        visitAreaPoints(area,[&](int x,int y,bool first) {
-            if (!first && std::max(x,prevX)>=cx-halfWidth && std::min(x,prevX)<=cx+halfWidth &&
-                          std::max(y,prevY)>=cy-halfHeight && std::min(y,prevY)<=cy+halfHeight) {
-                int x1,y1,x2,y2;
-                mapPoint(35.0+prevY*0.001,136.0+prevX*0.001,x1,y1);
-                mapPoint(35.0+y*0.001,136.0+x*0.001,x2,y2);
-                if (x1!=x2 || y1!=y2) lcd().drawLine(x1,y1,x2,y2,mapMunicipal);
-            }
-            prevX=x;
-            prevY=y;
-        });
+    auto drawLines=[&](int offsetX,int offsetY) {
+        // Reject off-screen segments in the JMA data's native millidegrees.
+        const int cx=std::lround((mapLongitude(viewport.lon)-136.0)*1000);
+        const int cy=std::lround((viewport.lat-35.0)*1000);
+        const int halfWidth=std::ceil(343*viewport.height*1000/(622*mapAspect))+1;
+        const int halfHeight=std::ceil(312*viewport.height*1000/622)+1;
+        auto drawArea=[&](const JmaAreas::Area &area) {
+            if (area.maxX<cx-halfWidth || area.minX>cx+halfWidth ||
+                area.maxY<cy-halfHeight || area.minY>cy+halfHeight) return;
+            int prevX=0,prevY=0;
+            visitAreaPoints(area,[&](int x,int y,bool first) {
+                if (!first && std::max(x,prevX)>=cx-halfWidth && std::min(x,prevX)<=cx+halfWidth &&
+                              std::max(y,prevY)>=cy-halfHeight && std::min(y,prevY)<=cy+halfHeight) {
+                    int x1,y1,x2,y2;
+                    mapPoint(35.0+prevY*0.001,136.0+prevX*0.001,x1,y1);
+                    mapPoint(35.0+y*0.001,136.0+x*0.001,x2,y2);
+                    if (x1!=x2 || y1!=y2) lcd().drawLine(x1-offsetX,y1-offsetY,x2-offsetX,y2-offsetY,mapMunicipal);
+                }
+                prevX=x;
+                prevY=y;
+            });
+        };
+        for (const auto &area:JmaAreas::areas)
+            if (area.key/10000000==8) drawArea(area);
+        for (const auto &ward:AdministrativeWards::areas) drawArea(ward);
     };
-    for (const auto &area:JmaAreas::areas)
-        if (area.key/10000000==8) drawArea(area);
-    for (const auto &ward:AdministrativeWards::areas) drawArea(ward);
+    if (!municipalLayerAvailable) { drawLines(0,0); return; }
+    const double scale=622.0/viewport.height;
+    const bool changed=!municipalLayerReady ||
+        std::abs(viewport.lat-municipalLayerLatitude)*scale>0.5 ||
+        std::abs(mapLongitude(viewport.lon)-mapLongitude(municipalLayerLongitude))*scale*mapAspect>0.5 ||
+        std::abs(viewport.height-municipalLayerHeight)>viewport.height*0.001;
+    auto *destination=surface;
+    if (changed) {
+        surface=&municipalLayer;
+        lcd().fillScreen(transparentMagenta);
+        lcd().setClipRect(8,8,684,622);
+        drawLines(mapPanelX,mapPanelY);
+        lcd().clearClipRect();
+        surface=destination;
+        municipalLayerLatitude=viewport.lat;
+        municipalLayerLongitude=viewport.lon;
+        municipalLayerHeight=viewport.height;
+        municipalLayerReady=true;
+    }
+    destination->setClipRect(mapPanelX,mapPanelY,mapPanelWidth,mapPanelHeight);
+    municipalLayer.pushSprite(destination,mapPanelX,mapPanelY,transparentMagenta);
+    destination->clearClipRect();
 }
 
 template<class Color>
@@ -1793,7 +1850,7 @@ void drawAdministrativeLines(bool showCoast,uint64_t outlinedPrefectures,Color c
             if ((x!=previousX || y!=previousY) &&
                 std::max(x,previousX)>=24+mapShiftX && std::min(x,previousX)<708+mapShiftX &&
                 std::max(y,previousY)>=74 && std::min(y,previousY)<696) {
-                const auto color=colorFor(path.first,path.second,
+                const auto color=colorFor(path.first,path.second,previousX,previousY,x,y,
                     35.0+(point.y+previous.y)*0.0005,136.0+(point.x+previous.x)*0.0005);
 
                 if (color) lcd().drawLine(previousX,previousY,x,y,color);
@@ -1958,17 +2015,24 @@ void drawJapanMap() {
         }
         return {stroke,stroke};
     };
+    auto tintedMapColor=[](uint32_t base,uint32_t stroke) {
+        uint32_t tint=0;
+        for (int shift:{0,8,16})
+            tint|=((4*((base>>shift)&255)+((stroke>>shift)&255))/5)<<shift;
+        return tint;
+    };
+    auto mapColor565=[](uint32_t color) {
+        return static_cast<uint16_t>((((color>>19)&0x1f)<<11)|(((color>>10)&0x3f)<<5)|((color>>3)&0x1f));
+    };
+    std::vector<std::pair<uint16_t,uint32_t>> marineFillStrokes,landFillStrokes;
     struct TargetPin { int x=0,y=0,width=0; uint32_t color=0; };
     const bool dcx=!category && view().count && view().groupMember(selected,0).dcx;
-    TargetPin prefecturePins[47]{};
     std::vector<TargetPin> detailPins;
     if (combined.prefectures || !combined.details.empty() || !combined.ellipses.empty()) {
         static MapShade shade;
         auto paint=[&](uint32_t base,uint32_t stroke,TargetPin *pin=nullptr) {
             // Blend 20% of the outline color into the underlying land or sea.
-            uint32_t tint=0;
-            for (int shift:{0,8,16})
-                tint|=((4*((base>>shift)&255)+((stroke>>shift)&255))/5)<<shift;
+            const uint32_t tint=tintedMapColor(base,stroke);
             shade.paint([&](int x,int y,int width) {
                 lcd().drawFastHLine(x+mapShiftX,y,width,tint);
                 if (pin && width>pin->width)
@@ -1993,6 +2057,11 @@ void drawJapanMap() {
             const auto hazard=area->key/10000000;
             if (hazard==5) continue; // Open coastal paths have no interior.
             const auto colors=detailColorsFor(area);
+            if (colors.stroke) {
+                auto &fills=hazard==14?marineFillStrokes:landFillStrokes;
+                const uint32_t base=hazard==14?mapSea:mapLand;
+                fills.push_back({mapColor565(tintedMapColor(base,colors.fill)),colors.stroke});
+            }
             int px=0,py=0;
             visitArea(*area,[&](double lat,double lon,bool first) {
                 int x,y;
@@ -2008,6 +2077,17 @@ void drawJapanMap() {
                 detailPins.push_back(pin);
             }
         }
+        auto normalizeFills=[](auto &fills) {
+            std::sort(fills.begin(),fills.end(),[](const auto &a,const auto &b){return a.first<b.first;});
+            for (size_t i=1;i<fills.size();) {
+                if (fills[i-1].first==fills[i].first) {
+                    fills[i-1].second=strongerColor(fills[i-1].second,fills[i].second);
+                    fills.erase(fills.begin()+i);
+                } else ++i;
+            }
+        };
+        normalizeFills(marineFillStrokes);
+        normalizeFills(landFillStrokes);
         for (unsigned i=0;i<view().groupSize(selected);++i) {
             const auto &report=view().groupMember(selected,i);
             for (const auto &ellipse:report.map.ellipses) {
@@ -2060,7 +2140,30 @@ void drawJapanMap() {
     }
     const bool detailed=viewport.height<=4.0;
     if (sea || detailed || reportedPrefectures || !combined.details.empty()) {
-        drawAdministrativeLines(sea || detailed,reportedPrefectures,[&](unsigned first,unsigned second,double lat,double lon) {
+        auto fillStrokeAt=[&](int x1,int y1,int x2,int y2,bool marine) {
+            const auto &fills=marine?marineFillStrokes:landFillStrokes;
+            if (surface!=&mapFrame || fills.empty()) return uint32_t{0};
+            const double dx=x2-x1,dy=y2-y1;
+            const double length=std::hypot(dx,dy);
+            if (length<1.0) return uint32_t{0};
+            const double normalX=-dy/length,normalY=dx/length;
+            uint32_t color=0;
+            const int centerX=(x1+x2)/2,centerY=(y1+y2)/2;
+            constexpr int distance=2;
+            for (int sign:{-1,1}) {
+                const int sx=centerX+static_cast<int>(std::lround(normalX*distance*sign));
+                const int sy=centerY+static_cast<int>(std::lround(normalY*distance*sign));
+                const auto pixel=lcd().readPixel(sx,sy);
+                const auto found=std::lower_bound(fills.begin(),fills.end(),pixel,
+                    [](const auto &entry,uint16_t value){return entry.first<value;});
+                if (found!=fills.end() && found->first==pixel)
+                    color=strongerColor(color,found->second);
+                if (color==warningRed) return color;
+            }
+            return color;
+        };
+        drawAdministrativeLines(sea || detailed,reportedPrefectures,[&](unsigned first,unsigned second,
+            int x1,int y1,int x2,int y2,double lat,double lon) {
             const bool coast=second==0;
             uint32_t color=0;
             if (!coast || !sea) {
@@ -2070,12 +2173,16 @@ void drawJapanMap() {
                     color=strongerColor(color,prefectureStroke(second-1));
             }
             if (color==warningRed) return color;
+            if (surface==&mapFrame) {
+                const uint32_t filled=fillStrokeAt(x1,y1,x2,y2,coast && sea);
+                if (filled) color=strongerColor(color,filled);
+                if (coast && sea) return color?color:mapCoastline;
+                return color?color:(detailed?mapPrefecture:0u);
+            }
             for (const auto *area:combined.details) {
                 const auto hazard=area->key/10000000;
                 if (hazard==5 || (hazard==14)!=coast) continue;
-                if (!pointInArea(*area,lat,lon) && !pointInArea(*area,lat+0.003,lon) &&
-                    !pointInArea(*area,lat-0.003,lon) && !pointInArea(*area,lat,lon+0.003) &&
-                    !pointInArea(*area,lat,lon-0.003)) continue;
+                if (!pointInAreaNear(*area,lat,lon)) continue;
                 color=strongerColor(color,detailColorsFor(area).stroke);
                 if (color==warningRed) break;
             }
@@ -2242,6 +2349,7 @@ void drawReport() {
     const unsigned displayRows=pageRows();
     const int px=16;
     const int pw=fullWidth?1248:534;
+    if (!fullWidth) lcd().fillRect(px+pw,66,mapPanelX-(px+pw),638,bg);
     lcd().fillRect(px,66,pw,638,bg);
     lcd().fillRoundRect(px,66,pw,638,16,panel);
     const unsigned groups=view().groupCount();
@@ -2600,6 +2708,9 @@ void setup() {
     mapFrame.setPsram(true);
     mapFrame.setColorDepth(16);
     mapFrameAvailable=mapFrame.createSprite(1280,720)!=nullptr;
+    municipalLayer.setPsram(true);
+    municipalLayer.setColorDepth(16);
+    municipalLayerAvailable=municipalLayer.createSprite(700,638)!=nullptr;
     lcd().setTextWrap(false);
     gps.setRxBufferSize(8192);
     applyGnssPortMode();
