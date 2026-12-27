@@ -248,17 +248,23 @@ uint32_t reportHeadingColor(const Report &report) {
     return infoBlue;
 }
 
-constexpr uint16_t allHazards = (1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|
-                                (1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<14)|(1u<<15);
-struct FilterOption { uint8_t hazard; const char *label; };
+constexpr uint32_t allDcrHazards=(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|
+                                 (1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<14);
+constexpr uint32_t allHazards=allDcrHazards|ReportList::dcxAllMask;
+struct FilterOption { uint8_t bit; const char *label; };
 constexpr FilterOption filterOptions[] = {
     {1,"緊急地震速報"}, {2,"地震情報（震源）"}, {3,"地震情報（震度）"},
     {4,"南海トラフ地震臨時情報"}, {5,"津波情報"}, {6,"北西太平洋津波情報"},
     {8,"火山情報"}, {9,"降灰予報"}, {10,"気象情報"},
-    {11,"洪水情報"}, {12,"台風情報"}, {14,"海洋情報"}, {15,"DCX 災危通報"}
+    {11,"洪水情報"}, {12,"台風情報"}, {14,"海洋情報"},
+    {ReportList::dcxLAlertBit,"DCX・Lアラート"},
+    {ReportList::dcxJAlertFireBit,"DCX・Jアラート（消防庁）"},
+    {ReportList::dcxJAlertAgencyBit,"DCX・Jアラート（関係省庁）"},
+    {ReportList::dcxMunicipalBit,"DCX・自治体"},
+    {ReportList::dcxOtherBit,"DCX・その他"}
 };
 Preferences preferences;
-uint16_t displayMask = allHazards;
+uint32_t displayMask=allHazards;
 constexpr uint8_t soundVolumes[]={0,64,120,190};
 constexpr const char *alarmLabels[]={"警報音  オフ","警報音  小","警報音  中","警報音  大"};
 constexpr const char *updateVolumeLabels[]={"更新音  小","更新音  中","更新音  大"};
@@ -296,7 +302,7 @@ void applyBrightness() {
     if (activeBrightness==percent) return;
     activeBrightness=percent;
     M5.Display.setBrightness((percent*255+50)/100);
-    if (settingsMode) markDirty();
+    if (settingsMode) markDirty(renderBody);
 }
 
 void wakeDisplay(uint32_t now) {
@@ -2391,62 +2397,69 @@ void drawReport() {
 
 
 void drawSettings() {
+    auto section=[&](int x,int y,int width,int height,const char *title) {
+        lcd().fillRoundRect(x,y,width,height,14,panel);
+        label(x+18,y+10,title,muted,20);
+    };
+    auto settingButton=[&](int x,int y,int width,int height,const char *text,uint32_t color=ink,int size=20,
+                           uint32_t fill=buttonBg) {
+        lcd().fillRoundRect(x,y,width,height,10,fill);
+        centered(x,y+(height-size)/2,width,text,color,size);
+    };
+    label(42,26,"設定",ink,32);
     lcd().fillRoundRect(190,12,170,58,12,demo?amber:buttonBg);
     centered(190,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber);
-    const bool enabledUpdate=updateSound!=UpdateSound::Off;
-    lcd().fillRoundRect(912,12,340,58,12,buttonBg);
-    centered(912,29,340,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted);
-    lcd().fillRoundRect(386,12,255,58,12,buttonBg);
-    centered(386,29,255,updateVolumeLabels[updateLevel-1],enabledUpdate?green:muted);
-    lcd().fillRoundRect(653,12,150,58,12,enabledUpdate?buttonBg:panel);
-    centered(653,29,150,"試聴",enabledUpdate?ink:muted);
-    lcd().fillRoundRect(386,82,255,58,12,buttonBg);
-    centered(386,99,255,alarmLabels[alarmLevel],alarmLevel?green:muted);
-    lcd().fillRoundRect(653,82,150,58,12,alarmLevel?buttonBg:panel);
-    centered(653,99,150,"試聴",alarmLevel?ink:muted);
-    button(764,includeRemoteIslands?"縮尺 離島含む":"縮尺 離島除く",true);
-    label(42,26,"設定",ink,32);
-    label(42,588,demo?"デモ中・設定は実受信用":"変更は自動保存されます",muted,20);
-    label(386,588,gpsFix?"警報音は現在地の対象通報のみ":"GPS測位待ち・警報音は停止中",gpsFix?muted:amber,20);
-    if (dimming==Dimming::Clock)
-        label(820,588,!synced?"時刻同期まで手動の明るさを使用":
-              activeBrightness==80?"昼  7時～18時":activeBrightness==40?"夕方  18時～22時":"夜  22時～翌7時",infoBlue,20);
+    label(390,28,"変更は自動保存",muted,20);
+
+    section(32,82,1216,372,"表示する通報");
     char summary[48];
-    snprintf(summary,sizeof summary,"%u / 13 種を表示",unsigned(__builtin_popcount(displayMask & allHazards)));
-    label(42,101,summary,green);
-    lcd().fillRoundRect(912,82,150,58,12,buttonBg);
-    centered(912,99,150,"すべて",ink);
-    lcd().fillRoundRect(1074,82,178,58,12,buttonBg);
-    centered(1074,99,178,"すべて解除",ink);
-    for (unsigned i=0;i<13;++i) {
-        const auto &option=filterOptions[i];
-        const int x=42+(i/7)*610, y=160+(i%7)*60;
-        const bool enabled=displayMask & (1u<<option.hazard);
-        lcd().fillRoundRect(x,y,580,56,12,enabled?0x153443:panel);
-        label(x+22,y+16,option.label,enabled?ink:muted);
-        lcd().fillRoundRect(x+494,y+12,62,32,16,enabled?green:0x395267);
-        lcd().fillCircle(x+(enabled?540:510),y+28,12,enabled?bg:ink);
+    snprintf(summary,sizeof summary,"%u / %u 種を表示",
+             unsigned(__builtin_popcount(displayMask&allHazards)),unsigned(std::size(filterOptions)));
+    label(250,100,summary,green,20);
+    settingButton(900,88,144,44,"すべて",ink,18,buttonBg);
+    settingButton(1056,88,176,44,"すべて解除",ink,18,buttonBg);
+    for (unsigned i=0;i<std::size(filterOptions);++i) {
+        const unsigned column=i/6,row=i%6;
+        const int x=52+static_cast<int>(column)*396;
+        const int y=142+static_cast<int>(row)*50;
+        const bool enabled=displayMask&(uint32_t{1}<<filterOptions[i].bit);
+        lcd().fillRoundRect(x,y,380,42,10,enabled?0x153443:buttonBg);
+        label(x+14,y+12,filterOptions[i].label,enabled?ink:muted,18);
+        lcd().fillRoundRect(x+308,y+6,58,30,15,enabled?green:0x395267);
+        lcd().fillCircle(x+(enabled?352:322),y+21,11,enabled?bg:ink);
     }
-    lcd().fillRoundRect(652,520,286,56,12,buttonBg);
-    centered(652,537,286,powerSaveLabels[static_cast<unsigned>(powerSave)],ink,24);
-    lcd().fillRoundRect(950,520,282,56,12,buttonBg);
-    centered(950,537,282,gnssPortLabels[static_cast<unsigned>(gnssPortMode)],ink,24);
+
+    const bool enabledUpdate=updateSound!=UpdateSound::Off;
+    section(32,470,384,140,"更新通知音");
+    settingButton(48,510,352,38,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted,18);
+    settingButton(48,558,176,38,updateVolumeLabels[updateLevel-1],enabledUpdate?ink:muted,18,
+                  enabledUpdate?buttonBg:panel);
+    settingButton(232,558,168,38,"試聴",enabledUpdate?ink:muted,18,enabledUpdate?buttonBg:panel);
+
+    section(448,470,384,140,"警報音");
+    settingButton(464,510,352,38,alarmLabels[alarmLevel],alarmLevel?green:muted,18);
+    settingButton(464,558,352,38,"警報音を試聴",alarmLevel?ink:muted,18,alarmLevel?buttonBg:panel);
+
+    section(864,470,384,140,"地図・受信");
+    settingButton(880,510,352,38,includeRemoteIslands?"縮尺：離島を含める":"縮尺：離島を含めない",ink,18);
+    settingButton(880,558,352,38,gnssPortLabels[static_cast<unsigned>(gnssPortMode)],ink,18);
+
     char timer[52]="自動切替   オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"自動切替   %u秒",intervals[intervalIndex]);
-    button(42,timer,true);
+    settingButton(32,626,232,70,timer,ink,20);
     char brightness[40];
     snprintf(brightness,sizeof brightness,"明るさ  %u%%",activeBrightness);
-    lcd().fillRoundRect(288,626,210,70,14,buttonBg);
-    centered(288,648,210,brightness,ink);
+    settingButton(278,626,232,70,brightness,ink,20);
     const bool manual=dimming==Dimming::Manual;
-    lcd().fillRoundRect(514,626,234,70,14,manual?buttonBg:green);
-    centered(514,648,234,manual?"手動調光":"時刻調光",manual?ink:bg);
-    button(1028,"完了",true,true);
+    settingButton(524,626,232,70,manual?"手動調光":"時刻調光",manual?ink:bg,20,manual?buttonBg:green);
+    settingButton(770,626,232,70,powerSaveLabels[static_cast<unsigned>(powerSave)],ink,18);
+    settingButton(1016,626,232,70,"完了",bg,20,green);
 }
 
 void saveFilter() {
-    preferences.putUShort("display",displayMask);
-    markDirty();
+    rx.setDisplayMask(displayMask);
+    preferences.putUInt("display2",displayMask);
+    markDirty(settingsMode?renderBody:renderAll);
 }
 
 void applyGnssPortMode() {
@@ -2469,7 +2482,7 @@ void applyGnssPortMode() {
     gpsFix=false;
     mapFrameDirty=true;
     beginGpsProbe();
-    markDirty();
+    markDirty(settingsMode?renderBody:renderAll);
 }
 
 void serviceUsbRecovery(uint32_t now) {
@@ -2560,7 +2573,8 @@ void setup() {
     if (mode==1 || mode==2) dimming=Dimming::Clock;
     applyBrightness();
     includeRemoteIslands=preferences.getBool("mapIslands",false);
-    displayMask=preferences.getUShort("display",allHazards);
+    displayMask=preferences.getUInt("display2",allHazards)&allHazards;
+    rx.setDisplayMask(displayMask);
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
     lastScreenActivity=millis();
@@ -2622,63 +2636,65 @@ void loop() {
                 demo=!demo;
                 browsing=settingsMode=false;
                 selectReport(0);
-            } else if (touch.y>=12 && touch.y<70 && touch.x>=912 && touch.x<1252) {
+            } else if (touch.y>=510 && touch.y<550 && touch.x>=48 && touch.x<400) {
                 const auto mode=(static_cast<unsigned>(updateSound)+1)%std::size(updateLabels);
                 updateSound=static_cast<UpdateSound>(mode);
                 preferences.putUChar("updateSound",mode);
-            } else if (touch.y>=12 && touch.y<70 && touch.x>=386 && touch.x<641) {
+            } else if (touch.y>=558 && touch.y<600 && touch.x>=48 && touch.x<224) {
                 updateLevel=updateLevel%std::size(updateVolumeLabels)+1;
                 preferences.putUChar("updateLevel",updateLevel);
-            } else if (touch.y>=12 && touch.y<70 && touch.x>=653 && touch.x<803) {
+            } else if (touch.y>=558 && touch.y<600 && touch.x>=232 && touch.x<400) {
                 if (updateSound!=UpdateSound::Off) playUpdateSound();
-            } else if (touch.y>=626 && touch.y<696 && touch.x>=1028) {
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=1016) {
                 settingsMode=false;
                 refreshLive(!demo);
                 if (browsing) selectReport(0);
-            } else if (touch.y>=626 && touch.y<696 && touch.x>=288 && touch.x<498) {
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=278 && touch.x<510) {
                 manualBrightness=(activeBrightness/20%5+1)*20;
                 preferences.putUChar("brightness",manualBrightness);
                 setDimming(Dimming::Manual);
-            } else if (touch.y>=626 && touch.y<696 && touch.x>=514 && touch.x<748) {
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=524 && touch.x<756) {
                 setDimming(dimming==Dimming::Manual?Dimming::Clock:Dimming::Manual);
-            } else if (touch.y>=626 && touch.y<696 && touch.x>=764 && touch.x<994) {
+            } else if (touch.y>=510 && touch.y<550 && touch.x>=880 && touch.x<1232) {
                 includeRemoteIslands=!includeRemoteIslands;
                 preferences.putBool("mapIslands",includeRemoteIslands);
                 mapFrameDirty=true;
-            } else if (touch.y>=626 && touch.y<696 && touch.x>=42 && touch.x<272) {
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=32 && touch.x<264) {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
-            } else if (touch.y>=82 && touch.y<140 && touch.x>=386 && touch.x<641) {
+            } else if (touch.y>=510 && touch.y<550 && touch.x>=464 && touch.x<816) {
                 alarmLevel=(alarmLevel+1)%std::size(soundVolumes);
                 preferences.putUChar("alarm",alarmLevel);
                 tonesLeft=0;
                 M5.Speaker.stop(0);
-            } else if (touch.y>=82 && touch.y<140 && touch.x>=653 && touch.x<803) {
+            } else if (touch.y>=558 && touch.y<600 && touch.x>=464 && touch.x<816) {
                 startAlarm();
-            } else if (touch.y>=82 && touch.y<140 && touch.x>=912 && touch.x<1062) {
+            } else if (touch.y>=88 && touch.y<132 && touch.x>=900 && touch.x<1044) {
                 displayMask=allHazards;
                 saveFilter();
-            } else if (touch.y>=82 && touch.y<140 && touch.x>=1074 && touch.x<1252) {
+            } else if (touch.y>=88 && touch.y<132 && touch.x>=1056 && touch.x<1232) {
                 displayMask=0;
                 saveFilter();
-            } else if (touch.y>=520 && touch.y<576 && touch.x>=652 && touch.x<938) {
+            } else if (touch.y>=626 && touch.y<696 && touch.x>=770 && touch.x<1002) {
                 powerSave=static_cast<PowerSaveMode>((static_cast<unsigned>(powerSave)+1)%std::size(powerSaveLabels));
                 preferences.putUChar("powerSave",static_cast<uint8_t>(powerSave));
                 wakeDisplay(millis());
-            } else if (touch.y>=520 && touch.y<576 && touch.x>=950 && touch.x<1232) {
+            } else if (touch.y>=558 && touch.y<600 && touch.x>=880 && touch.x<1232) {
                 gnssPortMode=static_cast<GnssPortMode>((static_cast<unsigned>(gnssPortMode)+1)%std::size(gnssPortLabels));
                 preferences.putUChar("gnssPort",static_cast<uint8_t>(gnssPortMode));
                 applyGnssPortMode();
-            } else if (touch.y>=160 && touch.y<580) {
-                const int col=touch.x>=652?1:0;
-                const int row=(touch.y-160)/60;
-                const unsigned index=col*7+row;
-                if (touch.x>=42+col*610 && touch.x<42+col*610+580 && row>=0 && row<7 && index<sizeof(filterOptions)/sizeof(filterOptions[0])) {
-                    displayMask ^= 1u<<filterOptions[index].hazard;
+            } else if (touch.y>=142 && touch.y<440) {
+                const int col=touch.x>=844?2:touch.x>=448?1:0;
+                const int row=(touch.y-142)/50;
+                const unsigned index=static_cast<unsigned>(col*6+row);
+                const int left=52+col*396;
+                if (col<3 && touch.y-(142+row*50)<42 && touch.x>=left && touch.x<left+380 &&
+                    row>=0 && row<6 && index<std::size(filterOptions)) {
+                    displayMask ^= uint32_t{1}<<filterOptions[index].bit;
                     saveFilter();
                 }
             }
-            markDirty();
+            markDirty(settingsMode?renderBody:renderAll);
         } else if (!demo && touch.y<62 && touch.x>=930 && touch.x<1046) {
             receiverDetails=true;
             markDirty(renderDetails);
@@ -2797,7 +2813,7 @@ void loop() {
         M5.Display.clearClipRect();
     };
     if (dirty && !screenBlank()) {
-        const bool full=surface!=&canvas || settingsMode || dirtyRegions==renderAll;
+        const bool full=surface!=&canvas || dirtyRegions==renderAll;
         const bool fullWidth=isNankaiGroup(selected);
         const bool restoreDetails=(dirtyRegions&renderDetails) && !receiverDetails;
         const bool redrawStatus=full || (dirtyRegions&renderStatus);
@@ -2808,7 +2824,17 @@ void loop() {
             (full || (dirtyRegions&renderDetails) || redrawBody || redrawMap);
         MarkerRegion marker{0,0,0,0};
         if (full) lcd().fillScreen(bg);
-        if (settingsMode) drawSettings();
+        bool settingsDrawnDirect=false;
+        if (settingsMode) {
+            if (full) drawSettings();
+            else {
+                auto *destination=surface;
+                surface=&M5.Display;
+                drawSettings();
+                surface=destination;
+                settingsDrawnDirect=true;
+            }
+        }
         else {
             if (redrawStatus) {
                 lcd().fillRect(0,0,1280,66,bg);
@@ -2822,11 +2848,11 @@ void loop() {
             if (redrawBody) drawReport();
             if (redrawDetails) drawReceiverDetails(now);
         }
-        if (surface==&canvas) {
+        if (surface==&canvas && !settingsDrawnDirect) {
             if (full) canvas.pushSprite(0,0);
             else {
                 if (redrawStatus) pushRegion(0,0,1280,66);
-                if (redrawBody) pushRegion(16,66,fullWidth?1248:534,638);
+                if (redrawBody) pushRegion(16,66,fullWidth?1248:mapPanelX-16,638);
                 if (redrawMap) pushRegion(mapPanelX,mapPanelY,mapPanelWidth,mapPanelHeight);
                 else if (marker.w>0 && marker.h>0) pushRegion(marker.x,marker.y,marker.w,marker.h);
                 if (redrawDetails) pushRegion(186,112,908,496);

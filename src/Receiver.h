@@ -349,6 +349,22 @@ struct Report {
 };
 
 class ReportList {
+public:
+    static constexpr uint8_t dcxLAlertBit=15, dcxJAlertFireBit=16, dcxJAlertAgencyBit=17;
+    static constexpr uint8_t dcxMunicipalBit=18, dcxOtherBit=19;
+    static constexpr uint32_t dcxAllMask=
+        (uint32_t{1}<<dcxLAlertBit)|(uint32_t{1}<<dcxJAlertFireBit)|
+        (uint32_t{1}<<dcxJAlertAgencyBit)|(uint32_t{1}<<dcxMunicipalBit)|
+        (uint32_t{1}<<dcxOtherBit);
+    static constexpr uint32_t dcxFilterBit(unsigned provider) {
+        switch (provider) {
+        case 1: return uint32_t{1}<<dcxLAlertBit;
+        case 2: return uint32_t{1}<<dcxJAlertFireBit;
+        case 3: return uint32_t{1}<<dcxJAlertAgencyBit;
+        case 4: return uint32_t{1}<<dcxMunicipalBit;
+        default: return uint32_t{1}<<dcxOtherBit;
+        }
+    }
 protected:
     static constexpr unsigned DEFAULT_HISTORY_CAPACITY=32;
     std::vector<Report> history;
@@ -375,12 +391,14 @@ private:
 public:
     explicit ReportList(unsigned capacity=DEFAULT_HISTORY_CAPACITY):history(capacity),historyCapacity(capacity) {}
     unsigned count=0;
-    uint16_t displayMask=0xffff;
+    uint32_t displayMask=0xffffffffu;
     const Report &at(unsigned offset) const { return history[(head + offset) % historyCapacity]; }
 
-    static bool enabled(uint16_t mask,const Report &report) {
-        const unsigned bit=report.dcx?15:report.hazard;
-        return bit<16 && (mask&(uint16_t{1}<<bit));
+    static bool enabled(uint32_t mask,const Report &report) {
+        const uint32_t bit=report.dcx
+            ?dcxFilterBit(report.dcxProvider)
+            :(report.hazard<15?(uint32_t{1}<<report.hazard):0);
+        return bit && (mask&bit);
     }
 
     unsigned groupCount() const {
@@ -451,7 +469,7 @@ public:
         return combined;
     }
 
-    void setDisplayMask(uint16_t mask) {
+    void setDisplayMask(uint32_t mask) {
         if (displayMask == mask) return;
         displayMask = mask;
         unsigned kept=0;
@@ -488,7 +506,7 @@ class Receiver : public ReportList {
     bool receiveDcx(const uint8_t *frame,uint32_t now) {
         QzssDcx::Message decoded;
         if (!QzssDcx::decode(frame,decoded)) { ++failed; return false; }
-        if (!(displayMask&(uint16_t{1}<<15))) return false;
+        if (!(displayMask&dcxFilterBit(decoded.provider))) return false;
         const auto id=QzssDcr::reportId(frame);
         for (unsigned i=0;i<count;++i) if (at(i).id==id) {
             ++history[(head+i)%historyCapacity].repeats;
