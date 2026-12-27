@@ -6,13 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <sys/time.h>
+#include <utility>
 #include <vector>
 #include <functional>
-#include <atomic>
-#include <new>
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
-#include <freertos/task.h>
 #include "LiveReports.h"
 #include "DemoReports.h"
 #include "RegionalDisplay.h"
@@ -24,42 +20,20 @@
 #include "JmaPrefectureBoundaries.h"
 #include "FloodRiverData.h"
 #include "GnssDcrInput.h"
+#include "GnssDecodeWorker.h"
 #include "UsbVcpStream.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
 namespace {
 Receiver rx;
-Receiver *gnssDecoder=nullptr;
+GnssDecodeWorker gnssDecodeWorker;
 LiveReports live;
 ReportList visible;
 DemoReports demoReports;
-struct GnssQueuedByte {
-    uint8_t value;
-    uint8_t module;
-    uint16_t generation;
-    uint32_t received;
-};
-enum class DecoderEventKind : uint8_t { Report, Repeat };
-struct DecoderEvent {
-    DecoderEventKind kind;
-    uint64_t id;
-    unsigned repeats;
-    Report *report;
-};
-struct ReceiverStats {
-    unsigned qsm,valid,mt43,mt44,badNmea,badFrame,failed,sv,mt;
-    uint32_t lastValid,lastQsm,lastMt43,lastMt44,binaryFrames,lastBinary;
-};
-QueueHandle_t gnssInputQueue=nullptr,decoderEventQueue=nullptr;
-portMUX_TYPE receiverStatsMux=portMUX_INITIALIZER_UNLOCKED;
-ReceiverStats receiverStats{};
-std::atomic<uint32_t> decoderDisplayMask{0xffffffffu};
-std::atomic<bool> gnssInputOverflow{false};
-bool decoderTaskStarted=false;
-uint16_t gnssInputGeneration=0;
 unsigned binaryDcrFrames=0;
 uint32_t lastBinaryDcr=0;
+uint32_t lastReceiverStatsSync=0;
 bool demo=false;
 bool includeRemoteIslands=false;
 bool browsing=false;
@@ -78,7 +52,6 @@ enum class GnssPort : uint8_t { Grove, Usb };
 enum class GnssPortMode : uint8_t { Auto, GroveOnly, UsbOnly };
 GnssPortMode gnssPortMode=GnssPortMode::Auto;
 constexpr const char *gnssPortLabels[]={"GNSS 自動","GNSS PORT.Aのみ","GNSS USB-Aのみ"};
-enum class GnssModule : uint8_t { Generic, At6668, UbloxM10, Ag3335 };
 GnssPort gnssPort=GnssPort::Grove;
 GnssModule gnssModule=GnssModule::Generic;
 GnssDcrInput::Parser fallbackDcrParser;
@@ -110,119 +83,8 @@ lgfx::LovyanGFX *surface=&M5.Display;
 lgfx::LovyanGFX &lcd() { return *surface; }
 Stream &gnssStream() { return gnssPort==GnssPort::Usb?static_cast<Stream&>(usbGps):static_cast<Stream&>(gps); }
 
-void publishReceiverStats(unsigned binaryFrames,uint32_t lastBinary) {
-    const ReceiverStats snapshot={gnssDecoder->qsm,gnssDecoder->valid,gnssDecoder->mt43,gnssDecoder->mt44,
-        gnssDecoder->badNmea,gnssDecoder->badFrame,gnssDecoder->failed,gnssDecoder->sv,gnssDecoder->mt,
-        gnssDecoder->lastValid,gnssDecoder->lastQsm,gnssDecoder->lastMt43,gnssDecoder->lastMt44,
-        binaryFrames,lastBinary};
-    portENTER_CRITICAL(&receiverStatsMux);
-    receiverStats=snapshot;
-    portEXIT_CRITICAL(&receiverStatsMux);
-}
-
-void publishDecoderResult() {
-    DecoderEvent event{};
-    if (gnssDecoder->processedFrameAccepted()) {
-        event.kind=DecoderEventKind::Report;
-        event.report=new(std::nothrow) Report(gnssDecoder->at(0));
-        if (!event.report) return;
-    } else if (gnssDecoder->processedFrameDuplicate()) {
-        event.kind=DecoderEventKind::Repeat;
-        event.id=gnssDecoder->processedFrameId();
-        event.repeats=gnssDecoder->processedFrameRepeats();
-    } else return;
-    if (xQueueSend(decoderEventQueue,&event,portMAX_DELAY)!=pdPASS && event.report) delete event.report;
-}
-
-void gnssDecodeTask(void *) {
-    GnssDcrInput::Parser binaryParser;
-    uint16_t generation=0;
-    unsigned binaryFrames=0;
-    uint32_t lastBinary=0,lastStatsPublish=0;
-    GnssQueuedByte input{};
-    for (;;) {
-        if (xQueueReceive(gnssInputQueue,&input,portMAX_DELAY)!=pdPASS) continue;
-        if (input.generation!=generation || gnssInputOverflow.exchange(false,std::memory_order_relaxed)) {
-            gnssDecoder->resetInput();
-            binaryParser.reset();
-            generation=input.generation;
-        }
-        const uint32_t mask=decoderDisplayMask.load(std::memory_order_relaxed);
-        if (gnssDecoder->displayMask!=mask) gnssDecoder->setDisplayMask(mask);
-
-        bool statsChanged=false;
-        uint32_t serial=gnssDecoder->processedFrameSerial();
-        gnssDecoder->feed(input.value,input.received);
-        if (gnssDecoder->processedFrameSerial()!=serial) {
-            publishDecoderResult();
-            statsChanged=true;
-        }
-
-        const auto module=static_cast<GnssModule>(input.module);
-        if (module==GnssModule::UbloxM10 || module==GnssModule::Ag3335) {
-            uint8_t frame[32],satelliteId=0;
-            const auto model=module==GnssModule::UbloxM10?
-                GnssDcrInput::Model::UbloxM10:GnssDcrInput::Model::Ag3335;
-            if (binaryParser.feed(input.value,model,frame,satelliteId)) {
-                ++binaryFrames;
-                lastBinary=input.received;
-                serial=gnssDecoder->processedFrameSerial();
-                gnssDecoder->feedFrame(frame,satelliteId,input.received);
-                if (gnssDecoder->processedFrameSerial()!=serial) {
-                    publishDecoderResult();
-                    statsChanged=true;
-                }
-            }
-        }
-        if (statsChanged || input.received-lastStatsPublish>=100) {
-            publishReceiverStats(binaryFrames,lastBinary);
-            lastStatsPublish=input.received;
-        }
-    }
-}
-
-void startGnssDecodeTask() {
-    gnssInputQueue=xQueueCreate(2048,sizeof(GnssQueuedByte));
-    decoderEventQueue=xQueueCreate(12,sizeof(DecoderEvent));
-    if (!gnssInputQueue || !decoderEventQueue) {
-        if (gnssInputQueue) vQueueDelete(gnssInputQueue);
-        if (decoderEventQueue) vQueueDelete(decoderEventQueue);
-        gnssInputQueue=decoderEventQueue=nullptr;
-        Serial.println("[qzss] decode queues unavailable; using loop decoder");
-        return;
-    }
-    try {
-        gnssDecoder=new Receiver;
-    } catch (const std::bad_alloc &) {
-        gnssDecoder=nullptr;
-    }
-    if (!gnssDecoder) {
-        vQueueDelete(gnssInputQueue);
-        vQueueDelete(decoderEventQueue);
-        gnssInputQueue=decoderEventQueue=nullptr;
-        Serial.println("[qzss] decode receiver unavailable; using loop decoder");
-        return;
-    }
-    gnssDecoder->setDisplayMask(decoderDisplayMask.load(std::memory_order_relaxed));
-    const BaseType_t workerCore=xPortGetCoreID()==0?1:0;
-    if (xTaskCreatePinnedToCore(gnssDecodeTask,"gnssDecode",16384,nullptr,1,nullptr,workerCore)==pdPASS) {
-        decoderTaskStarted=true;
-        Serial.printf("[qzss] GNSS decoder on P4 core %d\n",static_cast<int>(workerCore));
-        return;
-    }
-    vQueueDelete(gnssInputQueue);
-    vQueueDelete(decoderEventQueue);
-    gnssInputQueue=decoderEventQueue=nullptr;
-    delete gnssDecoder;
-    gnssDecoder=nullptr;
-    Serial.println("[qzss] decode task unavailable; using loop decoder");
-}
-
 void applyReceiverStats() {
-    ReceiverStats snapshot;
-    portENTER_CRITICAL(&receiverStatsMux);
-    snapshot=receiverStats;
-    portEXIT_CRITICAL(&receiverStatsMux);
+    const auto snapshot=gnssDecodeWorker.stats();
     rx.qsm=snapshot.qsm;
     rx.valid=snapshot.valid;
     rx.mt43=snapshot.mt43;
@@ -730,9 +592,7 @@ bool probeGrove() { return gnssPortMode!=GnssPortMode::UsbOnly; }
 bool probeUsb() { return gnssPortMode!=GnssPortMode::GroveOnly && usbHostStarted; }
 
 void beginGpsProbe() {
-    ++gnssInputGeneration;
-    if (gnssInputQueue) xQueueReset(gnssInputQueue);
-    gnssInputOverflow.store(false,std::memory_order_relaxed);
+    gnssDecodeWorker.resetInput();
     gps.end();
     gpsProbeActive=true;
     gpsReady=false;
@@ -2773,7 +2633,7 @@ void drawSettings() {
 
 void saveFilter() {
     rx.setDisplayMask(displayMask);
-    decoderDisplayMask.store(displayMask,std::memory_order_relaxed);
+    gnssDecodeWorker.setDisplayMask(displayMask);
     preferences.putUInt("display2",displayMask);
     markDirty(settingsMode?renderBody:renderAll);
 }
@@ -2894,15 +2754,21 @@ void setup() {
     includeRemoteIslands=preferences.getBool("mapIslands",false);
     displayMask=preferences.getUInt("display2",allHazards)&allHazards;
     rx.setDisplayMask(displayMask);
-    decoderDisplayMask.store(displayMask,std::memory_order_relaxed);
-    startGnssDecodeTask();
+    if (gnssDecodeWorker.start(displayMask))
+        Serial.println("[qzss] GNSS decoder task started on separate P4 core");
+    else
+        Serial.println("[qzss] decode worker unavailable; using loop decoder");
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
     lastScreenActivity=millis();
 }
 
 void loop() {
-    if (decoderTaskStarted) applyReceiverStats();
+    const uint32_t statsNow=millis();
+    if (gnssDecodeWorker.running() && statsNow-lastReceiverStatsSync>=100) {
+        applyReceiverStats();
+        lastReceiverStatsSync=statsNow;
+    }
     serviceUsbRecovery(millis());
     if (gpsFix && millis()-lastFix>=fixTimeout) {
         gpsFix=false;
@@ -3072,11 +2938,8 @@ void loop() {
             mapFrameDirty=true;
             markDirty(renderStatus|renderMap);
         }
-        if (decoderTaskStarted) {
-            const GnssQueuedByte queued{static_cast<uint8_t>(b),static_cast<uint8_t>(gnssModule),
-                                        gnssInputGeneration,lastByte};
-            if (xQueueSend(gnssInputQueue,&queued,0)!=pdPASS)
-                gnssInputOverflow.store(true,std::memory_order_relaxed);
+        if (gnssDecodeWorker.running()) {
+            gnssDecodeWorker.submit(static_cast<uint8_t>(b),gnssModule,lastByte);
         } else {
             bool newReport=rx.feed(b,lastByte);
             if (gnssModule==GnssModule::UbloxM10 || gnssModule==GnssModule::Ag3335) {
@@ -3092,21 +2955,20 @@ void loop() {
             if (newReport) acceptReport(rx.at(0),lastByte);
         }
     }
-    if (decoderTaskStarted) {
-        DecoderEvent event{};
-        while (xQueueReceive(decoderEventQueue,&event,0)==pdPASS) {
-            if (event.kind==DecoderEventKind::Repeat) {
+    if (gnssDecodeWorker.running()) gnssDecodeWorker.flush();
+    if (gnssDecodeWorker.running()) {
+        GnssDecodeWorker::Event event{};
+        while (gnssDecodeWorker.poll(event)) {
+            if (event.kind==GnssDecodeWorker::EventKind::Repeat) {
                 rx.importRepeat(event.id,event.repeats);
                 continue;
             }
-            if (event.report) {
-                const uint32_t receivedAt=event.report->started;
-                const bool imported=rx.importDecoded(std::move(*event.report));
-                delete event.report;
-                if (imported) {
-                    applyReceiverStats();
-                    acceptReport(rx.at(0),receivedAt);
-                }
+            const uint32_t receivedAt=event.report.started;
+            const bool imported=rx.importDecoded(std::move(event.report));
+            if (imported) {
+                applyReceiverStats();
+                lastReceiverStatsSync=millis();
+                acceptReport(rx.at(0),receivedAt);
             }
         }
     }
