@@ -1567,12 +1567,10 @@ void ellipsePoint(const QzssDcx::Ellipse &ellipse,unsigned step,double &latitude
 
 template<class Visit>
 void visitAreaPoints(const JmaAreas::Area &area,Visit visit) {
-    const auto *paths=MapOverlayBuilder::areaPaths(area);
-    for (auto i=area.start;i<area.end;) {
-        const int count=paths[i++];
-        for (int j=0;j<count;++j,i+=2)
-            visit(paths[i],paths[i+1],j==0);
-    }
+    MapOverlayBuilder::visitAreaPaths(area,[&](uint32_t,const int16_t *points,int count) {
+        for (int i=0;i<count;++i)
+            visit(points[i*2],points[i*2+1],i==0);
+    });
 }
 
 template<class Visit>
@@ -1675,6 +1673,22 @@ void mapPoint(double latitude, double longitude, int &x, int &y) {
     y=385-int(std::lround((latitude-viewport.lat)*scale));
 }
 
+template<class Visit>
+void visitAreaPixels(const JmaAreas::Area &area,Visit visit) {
+    int previousX=0,previousY=0;
+    bool havePoint=false;
+    visitAreaPoints(area,[&](int localX,int localY,bool first) {
+        int x,y;
+        mapPoint(35.0+localY*0.001,136.0+localX*0.001,x,y);
+        if (first || !havePoint || x!=previousX || y!=previousY) {
+            visit(x,y,first);
+            previousX=x;
+            previousY=y;
+            havePoint=true;
+        }
+    });
+}
+
 void toggleMapZoom(int x,int y) {
     if (mapZoomed) {
         mapZoomed=false;
@@ -1712,8 +1726,10 @@ void drawFloodRiverLines() {
                     latitude+=delta.latitude;
                     int x,y;
                     mapPoint(latitude*0.0001,longitude*0.0001,x,y);
-                    lcd().drawLine(previousX,previousY,x,y,color);
-                    lcd().drawLine(previousX+1,previousY,x+1,y,color);
+                    if (x!=previousX || y!=previousY) {
+                        lcd().drawLine(previousX,previousY,x,y,color);
+                        lcd().drawLine(previousX+1,previousY,x+1,y,color);
+                    }
                     previousX=x; previousY=y;
                 }
             }
@@ -2117,9 +2133,7 @@ void drawJapanMap() {
                 fills.push_back({mapColor565(tintedMapColor(base,colors.fill)),colors.stroke});
             }
             int px=0,py=0;
-            visitArea(*area,[&](double lat,double lon,bool first) {
-                int x,y;
-                mapPoint(lat,lon,x,y);
+            visitAreaPixels(*area,[&](int x,int y,bool first) {
                 x-=mapShiftX;
                 if (!first) shade.edge(px,py,x,y);
                 px=x; py=y;
@@ -2164,11 +2178,9 @@ void drawJapanMap() {
     for (auto area:combined.details) {
         const auto stroke=detailColorsFor(area).stroke;
         int px=0,py=0;
-        visitArea(*area,[&](double lat,double lon,bool first) {
-            int x,y;
-            mapPoint(lat,lon,x,y);
+        visitAreaPixels(*area,[&](int x,int y,bool first) {
             if (first) lcd().fillCircle(x,y,1,stroke);
-            else if (x!=px || y!=py) {
+            else {
                 lcd().drawLine(px,py,x,y,stroke);
                 if (sea && std::abs(y-py)>std::abs(x-px)) lcd().drawLine(px+1,py,x+1,y,stroke);
                 else if (sea || area->key/10000000==5) lcd().drawLine(px,py+1,x,y+1,stroke);

@@ -10,22 +10,17 @@ void visitAutoFitAreas(const std::vector<const JmaAreas::Area *> &details,uint64
     bool mainland=false,excluded=false;
     auto visitAreas=[&](bool islands) {
         for (const auto *area:details) {
-            const auto *paths=MapOverlayBuilder::areaPaths(*area);
-            for (auto offset=area->start;offset<area->end;) {
-                const auto start=offset;
-                const int count=paths[offset++];
+            MapOverlayBuilder::visitAreaPaths(*area,[&](uint32_t pathOffset,const int16_t *points,int count) {
                 const bool island=area->key/10000000!=15 &&
                     std::binary_search(std::begin(MapIslandData::areaPaths),
-                    std::end(MapIslandData::areaPaths),start);
+                    std::end(MapIslandData::areaPaths),pathOffset);
                 if (island && !islands) excluded=true;
                 else {
                     if (!island) mainland=true;
                     for (int i=0;i<count;++i)
-                        visit(35.0+paths[offset+i*2+1]*0.001,
-                              136.0+paths[offset+i*2]*0.001);
+                        visit(35.0+points[i*2+1]*0.001,136.0+points[i*2]*0.001);
                 }
-                offset+=count*2;
-            }
+            });
         }
         for (unsigned r=0;r<std::size(JapanMapData::rings);++r) {
             const auto &ring=JapanMapData::rings[r];

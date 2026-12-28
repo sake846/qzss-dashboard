@@ -36,21 +36,19 @@ def is_island(coords):
 text=Path("src/JmaAreas.h").read_text(encoding="utf-8")
 paths=text.split("inline constexpr int16_t paths[] = {",1)[1].split("};",1)[0]
 values=[int(x) for x in re.findall(r"-?\d+",paths)]
+references=text.split("inline constexpr uint32_t pathRefs[] = {",1)[1].split("};",1)[0]
+path_refs=[int(x) for x in re.findall(r"\d+",references)]
 areas=text.split("inline constexpr Area areas[] = {",1)[1]
-records=[tuple(map(int,m)) for m in re.findall(r"\{(\d+),(\d+),(\d+)\}",areas)]
-islandPaths=[]
+records=[tuple(map(int,m)) for m in re.findall(r"\{(\d+),(\d+),(\d+)",areas)]
+islandPaths=set()
 for key,start,end in records:
     if key//10000000 not in (1,5,8,10):
         continue
-    offset=start
-    while offset<end:
+    for offset in path_refs[start:end]:
         length=values[offset]
         coords=[(136+values[offset+1+i*2]*0.001,35+values[offset+2+i*2]*0.001) for i in range(length)]
         if is_island(coords):
-            islandPaths.append(offset)
-        offset+=1+2*length
-    if offset!=end:
-        raise ValueError(f"Invalid path length for area {key}")
+            islandPaths.add(offset)
 
 japan=Path("src/JapanMapData.h").read_text(encoding="utf-8")
 points=[(float(x),float(y)) for x,y in re.findall(r"\{([\d.-]+)f,\s*([\d.-]+)f\}",japan)]

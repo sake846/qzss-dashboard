@@ -91,30 +91,49 @@ for code, children in {
     if (5,code) not in areas:
         areas[5,code]=[p for child in children for p in areas[5,child]]
 
+unique_paths = {}
+path_values = []
+path_refs = []
+index = []
+origin = np.array([136000,35000])
+for (hazard,code), paths in sorted(areas.items()):
+    start = len(path_refs)
+    bounds = []
+    for path in paths:
+        relative = path - origin
+        assert len(path)<32768 and abs(relative).max()<32768
+        encoded = np.asarray(relative,dtype="<i2")
+        key = encoded.tobytes()
+        offset = unique_paths.get(key)
+        if offset is None:
+            offset = len(path_values)
+            unique_paths[key] = offset
+            path_values.append(len(path))
+            path_values.extend(int(value) for value in encoded.flatten())
+        path_refs.append(offset)
+        bounds.append(relative)
+    bounds = np.concatenate(bounds,axis=0)
+    index.append((hazard*10000000+code,start,len(path_refs),
+                  int(bounds[:,0].min()),int(bounds[:,1].min()),
+                  int(bounds[:,0].max()),int(bounds[:,1].max())))
+
 with open("src/JmaAreas.h","w",encoding="utf8") as out:
     out.write("""// Simplified from Japan Meteorological Agency GIS data. See README.md and tools/generate_areas.py.
 #pragma once
 #include <cstdint>
 namespace JmaAreas {
+// start/end index the shared pathRefs array.
 struct Area { uint32_t key, start, end; int16_t minX, minY, maxX, maxY; };
 inline constexpr int16_t paths[] = {
 """)
-    index = []
-    pos = 0
-    for (hazard,code), paths in sorted(areas.items()):
-        start = pos
-        for path in paths:
-            values = (path-[136000,35000]).flatten()
-            assert len(path)<32768 and abs(values).max()<32768
-            out.write(str(len(path))+","+",".join(map(str,values)) + ",\n")
-            pos += 1 + len(values)
-        bounds = np.concatenate(paths, axis=0) - np.array([136000,35000])
-        index.append((hazard*10000000+code,start,pos,
-                      int(bounds[:,0].min()),int(bounds[:,1].min()),
-                      int(bounds[:,0].max()),int(bounds[:,1].max())))
+    for start in range(0,len(path_values),20):
+        out.write(",".join(map(str,path_values[start:start+20])) + "\n")
+    out.write("};\ninline constexpr uint32_t pathRefs[] = {\n")
+    for start in range(0,len(path_refs),20):
+        out.write(",".join(map(str,path_refs[start:start+20])) + ",\n")
     out.write("};\ninline constexpr Area areas[] = {\n")
     for row in index:
         out.write("{%d,%d,%d,%d,%d,%d,%d},\n"%row)
     out.write("};\n}\n")
 
-print(len(index), "areas,",pos*2,"bytes of paths")
+print(len(index), "areas,",len(path_values)*2,"unique path bytes,",len(path_refs)*4,"reference bytes", flush=True)

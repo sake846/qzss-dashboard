@@ -32,8 +32,24 @@ struct MapOverlay {
 namespace MapOverlayBuilder {
 using Code = QzssDcrCodeTables::Id;
 
-inline const int16_t *areaPaths(const JmaAreas::Area &area) {
-    return area.key/10000000==15?AdministrativeWards::paths:JmaAreas::paths;
+template<class Visit>
+inline void visitAreaPaths(const JmaAreas::Area &area,Visit visit) {
+    const bool ward=area.key/10000000==15;
+    const auto *paths=ward?AdministrativeWards::paths:JmaAreas::paths;
+    if (ward) {
+        for (auto offset=area.start;offset<area.end;) {
+            const auto pathOffset=offset;
+            const int count=paths[offset++];
+            visit(pathOffset,paths+offset,count);
+            offset+=count*2;
+        }
+        return;
+    }
+    for (auto reference=area.start;reference<area.end;++reference) {
+        const auto pathOffset=JmaAreas::pathRefs[reference];
+        const int count=JmaAreas::paths[pathOffset];
+        visit(pathOffset,JmaAreas::paths+pathOffset+1,count);
+    }
 }
 
 inline bool addDetail(MapOverlay &overlay,unsigned hazard,unsigned code) {
