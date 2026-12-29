@@ -5,11 +5,17 @@
 
 class DemoReports : public ReportList {
 public:
-    DemoReports():ReportList(256) {}
     unsigned mt43Frames=0, mt44Frames=0;
     bool verified=false;
 
     void load() {
+        invalidateGroups();
+        count=0;
+        mt43Frames=mt44Frames=0;
+        verified=false;
+        // Defer the large demo history allocation until startup is complete.
+        constexpr unsigned demoCapacity=256;
+        if (historyCapacity<demoCapacity && !setCapacity(demoCapacity)) return;
         // Use an isolated decoder, including its multipart buffers, on each start.
         auto decoder=std::make_unique<Receiver>();
         tm date{};
@@ -17,8 +23,6 @@ public:
         date.tm_mon=0;
         date.tm_mday=28;
         const auto reference=QzssDcr::utcEpoch(&date);
-        invalidateGroups();
-        count=0;
         bool trainingOnly=true;
         auto consume=[&](const char *const *lines,std::size_t lineCount) {
             for (std::size_t lineIndex=0;lineIndex<lineCount;++lineIndex) {
