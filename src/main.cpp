@@ -376,7 +376,7 @@ void setDimming(Dimming mode) {
 }
 unsigned tonesLeft=0;
 uint32_t lastTone=0;
-bool updateSoundPending=false;
+uint16_t updateSoundsPending=0;
 uint32_t lastUpdateAttempt=0;
 uint32_t lastFix=0;
 constexpr uint32_t fixTimeout=10000;
@@ -496,16 +496,21 @@ void startAlarm() {
 }
 
 void playUpdateSound() {
-    if (updateSound==UpdateSound::Off) { updateSoundPending=false; return; }
-    if (tonesLeft || M5.Speaker.isPlaying(0)) { updateSoundPending=true; return; }
+    if (updateSound==UpdateSound::Off) { updateSoundsPending=0; return; }
+    if (tonesLeft || M5.Speaker.isPlaying(0)) {
+        if (updateSoundsPending<255) ++updateSoundsPending;
+        return;
+    }
     lastUpdateAttempt=millis();
     M5.Speaker.setVolume(soundVolumes[updateLevel]);
-    updateSoundPending=!M5.Speaker.tone(660,125,0,true);
-    if (updateSoundPending) Serial.println("Update sound playback failed");
+    if (!M5.Speaker.tone(660,125,0,true)) {
+        if (updateSoundsPending<255) ++updateSoundsPending;
+        Serial.println("Update sound playback failed");
+    }
 }
 
 void soundNewReport(const Report &r) {
-    if (r.training || (!r.dcx && r.hazard==3) || !ReportList::enabled(displayMask,r)) return;
+    if (!ReportList::enabled(displayMask,r)) return;
     const uint32_t now=millis();
     const bool fixed=gpsFix && now-lastFix<fixTimeout;
     const bool urgentHere=fixed && urgent(r);
@@ -518,25 +523,16 @@ void soundNewReport(const Report &r) {
     }
     // An urgent split message must still sound after a non-urgent part.
     constexpr uint32_t splitSoundWindow=5000;
-    static uint32_t alarmIssue[16]{},alarmLastAt[16]{},updateIssue[16]{},updateLastAt[16]{};
+    static uint32_t alarmIssue[16]{},alarmLastAt[16]{};
     const auto issue=QzssDcr::getBits(r.frame,21,20);
-    const auto key=QzssDcr::getBits(r.frame,21,22);
     if (alarmLevel && urgentHere) {
         if (!issue || alarmIssue[r.hazard]!=issue || now-alarmLastAt[r.hazard]>=splitSoundWindow) startAlarm();
         alarmIssue[r.hazard]=issue;
         alarmLastAt[r.hazard]=now;
-        updateIssue[r.hazard]=key;
-        updateLastAt[r.hazard]=now;
         return;
     }
     if (updateSound==UpdateSound::Off) return;
-    if (key && updateIssue[r.hazard]==key && now-updateLastAt[r.hazard]<splitSoundWindow) {
-        updateLastAt[r.hazard]=now;
-        return;
-    }
     if (updateSound==UpdateSound::Local && (!fixed || !localTarget(r))) return;
-    updateIssue[r.hazard]=key;
-    updateLastAt[r.hazard]=now;
     playUpdateSound();
 }
 
@@ -552,8 +548,10 @@ void updateAlarm(uint32_t now) {
         --tonesLeft;
         return;
     }
-    if (updateSoundPending && !M5.Speaker.isPlaying(0) && now-lastUpdateAttempt>=250)
+    if (updateSoundsPending && !M5.Speaker.isPlaying(0) && now-lastUpdateAttempt>=250) {
+        --updateSoundsPending;
         playUpdateSound();
+    }
 }
 
 bool parseNmeaCoordinate(const char *value, const char *hemisphere, bool latitude, double &coordinate) {
@@ -2954,12 +2952,12 @@ void loop() {
         if (pageCountSource==&rx) pageCountsDirty=true;
         Serial.printf("[qzss] report hazard=%u bytes=%u\n",incoming.hazard,
                       static_cast<unsigned>(incoming.text.size()));
+        if (incoming.dcx && incoming.dcxCleared) {
+            const bool fixed=gpsFix && millis()-lastFix<fixTimeout;
+            if (updateSound!=UpdateSound::Off &&
+                (updateSound!=UpdateSound::Local || (fixed && localTarget(incoming)))) playUpdateSound();
+        } else soundNewReport(incoming);
         if (live.add(incoming,receivedAt,rx)) {
-            if (!incoming.training && incoming.dcx && incoming.dcxCleared) {
-                const bool fixed=gpsFix && millis()-lastFix<fixTimeout;
-                if (updateSound!=UpdateSound::Off &&
-                    (updateSound!=UpdateSound::Local || (fixed && localTarget(incoming)))) playUpdateSound();
-            } else if (!incoming.training) soundNewReport(live.at(0));
             liveRefreshPending=true;
             focusLiveRefresh|=!incoming.training && ReportList::enabled(displayMask,incoming);
         }
