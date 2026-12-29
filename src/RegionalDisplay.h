@@ -1,5 +1,6 @@
 #pragma once
 #include "Receiver.h"
+#include <optional>
 
 namespace RegionalDisplay {
 struct Category {
@@ -13,6 +14,7 @@ struct Warning {
     Category category;
     unsigned region, status;
     std::string header;
+    std::optional<uint32_t> receivedAt;
 };
 
 inline std::string name(QzssDcrCodeTables::Id table,unsigned code) {
@@ -36,7 +38,8 @@ inline void collect(std::vector<Warning> &items,const Report &r) {
         const auto duplicate=std::find_if(items.begin(),items.end(),[&](const Warning &w) {
             return w.category==category && w.region==region && w.status==status;
         });
-        if (duplicate==items.end()) items.push_back({category,region,status,header});
+        if (duplicate==items.end()) items.push_back({category,region,status,header,
+            (r.unchangedRegionalParts&(1u<<i))?std::nullopt:std::optional{r.started}});
     }
 }
 

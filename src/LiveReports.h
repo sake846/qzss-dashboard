@@ -134,6 +134,38 @@ class LiveReports : public ReportList {
         }
         return true;
     }
+    static void rememberPreviousBody(Report &r,const Report &old) {
+        if (!r.previousBody.empty()) return;
+        const auto first=old.text.find('\n');
+        if (first==std::string::npos) return;
+        const auto title=old.text.find('\n',first+1);
+        if (title==std::string::npos) return;
+        r.previousBody=old.text.substr(title+1);
+        r.previousRegionGroups=old.regionGroups;
+        r.previousTargets=old.targets;
+    }
+
+    static void compareBody(Report &r,const Report &old,uint32_t now,time_t utc) {
+        if (r.hazard!=old.hazard || r.training!=old.training || old.dcx) return;
+        const auto l=layout(r.hazard);
+        for (unsigned i=0;i<l.count;++i) {
+            const auto current=part(r,i);
+            for (unsigned j=0;j<l.count;++j) {
+                const auto previous=part(old,j);
+                if (r.hazard==10 || r.hazard==14) {
+                    const unsigned lifetime=minutes(old,previous.code)*60;
+                    const bool expired=utc && old.issued?utc>=old.issued+lifetime:now-old.started>=lifetime*1000u;
+                    if (!expired && current.area && current.area==previous.area && current.code==previous.code &&
+                        (info(r)==2)==(info(old)==2) && (info(r)==1)==(info(old)==1) &&
+                        (r.hazard!=10 || clearWeather(r)==clearWeather(old)))
+                        r.unchangedRegionalParts|=1u<<i;
+                } else if (replaces(r,current,old,previous)) {
+                    rememberPreviousBody(r,old);
+                    return;
+                }
+            }
+        }
+    }
 public:
     bool expire(uint32_t now) {
         const time_t utc=QzssDcr::receiverTime();
@@ -172,7 +204,11 @@ public:
                 auto &old=history[i];
                 const bool same=old.dcx && old.training==r.training && old.dcxProvider==r.dcxProvider && old.hazard==r.hazard;
                 const bool replace=same && (r.dcxMessageType==2 || old.dcxTargetKey==r.dcxTargetKey);
-                if (replace) { removed=true; continue; }
+                if (replace) {
+                    if (old.dcxTargetKey==r.dcxTargetKey) rememberPreviousBody(r,old);
+                    removed=true;
+                    continue;
+                }
                 if (i!=n) history[n]=std::move(old);
                 ++n;
             }
@@ -198,8 +234,25 @@ public:
             if (!prune(r,&history[i],now,utc)) return false;
         }
         if (!prune(r,nullptr,now,utc)) return false;
+        // Later frames of a regional bulletin still need the previous issue,
+        // even after the first frame has replaced it in the live list.
+        if (r.hazard==10 || r.hazard==14) {
+            const Report *previousIssue=nullptr;
+            for (unsigned i=1;i<archive.count;++i) {
+                const auto &old=archive.at(i);
+                if (old.dcx || old.hazard!=r.hazard || old.training!=r.training ||
+                    now-old.started>=86400000u || issueOrder(r,old)<=0) continue;
+                if (!previousIssue || issueOrder(old,*previousIssue)>0) previousIssue=&old;
+            }
+            if (previousIssue) for (unsigned i=1;i<archive.count;++i) {
+                const auto &old=archive.at(i);
+                if (now-old.started<86400000u && issueOrder(old,*previousIssue)==0)
+                    compareBody(r,old,now,utc);
+            }
+        }
         unsigned n=0;
         for (unsigned i=0;i<count;++i) {
+            compareBody(r,history[i],now,utc);
             if (history[i].hazard==r.hazard && !prune(history[i],&r,now,utc)) continue;
             if (i!=n) history[n]=std::move(history[i]);
             ++n;

@@ -362,6 +362,10 @@ struct Report {
     uint8_t dcxProvider=0, dcxMessageType=0, dcxDuration=0;
     bool dcxCleared=false;
     uint64_t dcxTargetKey=0;
+    std::string previousBody;
+    std::vector<QzssDcr::RegionGroup> previousRegionGroups;
+    std::vector<std::string> previousTargets;
+    uint8_t unchangedRegionalParts=0;
 };
 
 class ReportList {

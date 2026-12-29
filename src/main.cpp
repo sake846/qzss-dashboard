@@ -129,6 +129,7 @@ struct TextLine {
     bool region=false;
     bool paragraphStart=false;
     bool sectionLabel=false;
+    std::array<std::optional<uint32_t>,3> receivedAt{};
 };
 struct ReportSection {
     size_t start;
@@ -156,6 +157,9 @@ constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
 constexpr uint32_t muted = 0x9ab6c9, green = 0x49e3bb, amber = 0xffbf61;
 constexpr uint32_t infoBlue=0x65d4ff;
+constexpr uint32_t recentReportInk=0xfff4cb;
+constexpr uint32_t recentReportDuration=5*60*1000;
+uint32_t reportDrawnAt=0, reportTintRemaining=0;
 constexpr uint32_t warningRed=0xff6262, advisoryGold=0xffc233, clearGreen=0x82c7a5;
 // M5GFX treats signed integer literals as RGB565. Use uint32_t for RGB888 colors.
 constexpr uint32_t mapSea=0x12364a, mapLand=0x294047;
@@ -964,6 +968,7 @@ void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,
             const bool compact=lcd().textWidth(text.c_str())<=marineColumnWidth;
             if (compact && canPair && prev==w.category) {
                 lines.back().right=std::move(text);
+                lines.back().receivedAt[1]=w.receivedAt;
                 canPair=false;
                 continue;
             }
@@ -987,6 +992,7 @@ void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,
             for (unsigned i=0;i<fragments.size();++i) {
                 if (lines.size()%rowsPerPage==0) addHeading();
                 lines.push_back({fragments[i].cells[0],false,color});
+                lines.back().receivedAt[0]=w.receivedAt;
                 lines.back().continuation=i!=0;
                 lines.back().region=true;
             }
@@ -1030,6 +1036,22 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
     for (unsigned member=0;member<members.size();++member) {
         const auto &report=*members[member];
         std::string_view body=report.text;
+        auto wasInPreviousBody=[&](std::string_view text) {
+            std::string_view previous=report.previousBody;
+            while (!previous.empty()) {
+                const auto end=previous.find('\n');
+                if (previous.substr(0,end)==text) return true;
+                if (end==previous.npos) break;
+                previous.remove_prefix(end+1);
+            }
+            return false;
+        };
+        auto setRegionTimes=[&](const EewRegionRow &row,const auto &names,auto unchanged) {
+            for (size_t i=0;i<row.cells.size();++i) {
+                if (!row.cells[i].empty() && !unchanged(names[row.source[i]]))
+                    lines.back().receivedAt[i]=report.started;
+            }
+        };
         if (!report.dcx && (report.hazard==14 || report.hazard==10) &&
             std::any_of(warnings.begin(),warnings.end(),[&](const auto &w){return w.category.hazard==report.hazard;})) {
             if (!member) issue=body.substr(0,body.find('\n'));
@@ -1060,6 +1082,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
         bool instruction=false,region=false,atLineStart=true;
         bool wrappedLine=false;
         bool paragraphStart=false;
+        bool unchangedLine=false;
         const auto headingColor=reportHeadingColor(report);
         std::string line;
         auto flush=[&]() {
@@ -1083,6 +1106,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                     }
                 }
                 lines.push_back({line,title,color});
+                if (!unchangedLine) lines.back().receivedAt[0]=report.started;
                 lines.back().instruction=instruction;
                 lines.back().region=region;
                 lines.back().continuation=wrappedLine;
@@ -1142,6 +1166,13 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                         lines.back().region=true;
                         lines.back().continuation=region.continuation;
                         lines.back().paragraphStart=paragraphStart;
+                        setRegionTimes(region,group->regions,[&](const auto &name) {
+                            return std::any_of(report.previousRegionGroups.begin(),report.previousRegionGroups.end(),
+                                [&](const auto &old) {
+                                    return old.heading==group->heading &&
+                                        std::find(old.regions.begin(),old.regions.end(),name)!=old.regions.end();
+                                });
+                        });
                         paragraphStart=false;
                     }
                     body.remove_prefix(group->original.size());
@@ -1175,6 +1206,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                         lines.back().region=true;
                         lines.back().continuation=region.continuation;
                         lines.back().paragraphStart=paragraphStart;
+                        setRegionTimes(region,report.targets,wasInPreviousBody);
                         paragraphStart=false;
                     }
                     size_t consumed=0;
@@ -1200,9 +1232,15 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 if (!report.dcx && report.hazard==1 &&
                     std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end()) {
                     lcd().setFont(&fonts::lgfxJapanGothic_24);
-                    const auto regionRows=layoutEewRegions(raw,[](const std::string &value) {
+                    const auto names=splitEewRegions(raw);
+                    std::vector<std::string> previousNames;
+                    for (const auto &target:report.previousTargets) {
+                        auto parts=splitEewRegions(target);
+                        previousNames.insert(previousNames.end(),parts.begin(),parts.end());
+                    }
+                    const auto regionRows=layoutRegionNames(names,[](const std::string &value) {
                         return lcd().textWidth(value.c_str());
-                    },150,482);
+                    },150,482,3);
                     for (const auto &region:regionRows) {
                         lines.push_back({region.cells[0],false});
                         lines.back().right=region.cells[1];
@@ -1211,6 +1249,9 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                         lines.back().region=true;
                         lines.back().continuation=region.continuation;
                         lines.back().paragraphStart=paragraphStart;
+                        setRegionTimes(region,names,[&](const auto &name) {
+                            return std::find(previousNames.begin(),previousNames.end(),name)!=previousNames.end();
+                        });
                         paragraphStart=false;
                     }
                     body.remove_prefix(raw.size());
@@ -1219,6 +1260,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                     atLineStart=true;
                     continue;
                 }
+                unchangedLine=wasInPreviousBody(raw);
                 instruction=std::find(report.instructions.begin(),report.instructions.end(),raw)!=report.instructions.end();
                 region=!instruction && !raw.empty() &&
                     std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end();
@@ -2414,6 +2456,16 @@ MarkerRegion redrawMapMarker() {
 }
 
 void drawReport() {
+    reportDrawnAt=millis();
+    reportTintRemaining=0;
+    auto bodyColor=[&](std::optional<uint32_t> receivedAt) {
+        if (demo || !receivedAt) return ink;
+        const uint32_t age=reportDrawnAt-*receivedAt;
+        if (age>=recentReportDuration) return ink;
+        const uint32_t remaining=recentReportDuration-age;
+        if (!reportTintRemaining || remaining<reportTintRemaining) reportTintRemaining=remaining;
+        return recentReportInk;
+    };
     const bool fullWidth=isNankaiGroup(selected);
     drawnReportFullWidth=fullWidth;
     const unsigned displayRows=pageRows();
@@ -2556,7 +2608,7 @@ void drawReport() {
             if (line.instruction) {
                 lcd().fillRect(cardX,y,cardWidth,height,tintedPanel(accent,7));
                 lcd().fillRect(cardX,y,3,height,accent);
-                label(cardX+9,y+1,line.text.c_str(),ink,32);
+                label(cardX+9,y+1,line.text.c_str(),bodyColor(line.receivedAt[0]),32);
                 continue;
             }
             if (line.title) {
@@ -2565,33 +2617,33 @@ void drawReport() {
                 continue;
             }
             if (line.eewColumns) {
-                auto drawArea=[&](int x,const std::string &name) {
+                auto drawArea=[&](int x,const std::string &name,unsigned column) {
                     if (name.empty()) return;
                     const uint32_t markerColor=line.color?line.color:ink;
                     lcd().fillCircle(x+8,y+14,4,markerColor);
-                    label(x+20,y+4,name.c_str(),ink,24);
+                    label(x+20,y+4,name.c_str(),bodyColor(line.receivedAt[column]),24);
                 };
-                drawArea(px+16,line.text);
-                drawArea(px+182,line.right);
-                drawArea(px+348,line.third);
+                drawArea(px+16,line.text,0);
+                drawArea(px+182,line.right,1);
+                drawArea(px+348,line.third,2);
                 continue;
             }
             if (!line.right.empty()) {
-                auto drawArea=[&](int x,const std::string &name) {
+                auto drawArea=[&](int x,const std::string &name,std::optional<uint32_t> receivedAt) {
                     const uint32_t markerColor=line.color?line.color:ink;
                     lcd().fillCircle(x+8,y+15,4,markerColor);
-                    label(x+20,y+3,name.c_str(),ink,24);
+                    label(x+20,y+3,name.c_str(),bodyColor(receivedAt),24);
                 };
-                drawArea(px+16,line.text);
-                drawArea(px+270,line.right);
+                drawArea(px+16,line.text,line.receivedAt[0]);
+                drawArea(px+270,line.right,line.receivedAt[1]);
                 continue;
             }
-            // Body copy stays white; severity colors identify headings and markers.
             const uint32_t markerColor=line.color?line.color:ink;
             const bool bulleted=line.region || line.color;
             if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+14,4,markerColor);
             const int x=bulleted?px+36:cardX+9;
-            label(x,y+3,line.text.c_str(),ink,fullWidth?32:24);
+            if (!line.text.empty())
+                label(x,y+3,line.text.c_str(),bodyColor(line.receivedAt[0]),fullWidth?32:24);
             if (!line.stamp.empty() && !line.continuation) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
                 const int stampX=cardX+cardWidth-lcd().textWidth(line.stamp.c_str());
@@ -3052,6 +3104,10 @@ void loop() {
     uint32_t now=millis();
     updateAlarm(now);
     serviceDisplayPower(now);
+    if (!settingsMode && !screenBlank() && reportTintRemaining &&
+        now-reportDrawnAt>=reportTintRemaining) {
+        markDirty(renderBody);
+    }
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
         if (dimming==Dimming::Clock) applyBrightness();

@@ -8,6 +8,7 @@ struct EewRegionRow {
     std::array<std::string,3> cells{};
     bool fullWidth=false;
     bool continuation=false;
+    std::array<size_t,3> source{};
 };
 
 // Preserve source order. Split only when an entire name exceeds the row width.
@@ -16,10 +17,12 @@ std::vector<EewRegionRow> layoutRegionNames(const std::vector<std::string> &name
                                             int columnWidth,int rowWidth,unsigned columns) {
     std::vector<EewRegionRow> result;
     unsigned column=columns;
-    for (const auto &name:names) {
+    for (size_t i=0;i<names.size();++i) {
+        const auto &name=names[i];
         if (name.empty()) continue;
         if (measure(name)<=columnWidth) {
             if (column==columns) { result.emplace_back(); column=0; }
+            result.back().source[column]=i;
             result.back().cells[column++]=name;
             continue;
         }
@@ -35,18 +38,17 @@ std::vector<EewRegionRow> layoutRegionNames(const std::vector<std::string> &name
             part.append(glyph);
             if (measure(part)>rowWidth && part.size()>n) {
                 part.resize(part.size()-n);
-                result.push_back({{part,{},{}},true,continuation});
+                result.push_back({{part,{},{}},true,continuation,{i}});
                 continuation=true;
                 part=std::string(glyph);
             }
         }
-        if (!part.empty()) result.push_back({{part,{},{}},true,continuation});
+        if (!part.empty()) result.push_back({{part,{},{}},true,continuation,{i}});
     }
     return result;
 }
 
-template<class Measure>
-std::vector<EewRegionRow> layoutEewRegions(std::string_view text,Measure measure,int columnWidth,int rowWidth) {
+inline std::vector<std::string> splitEewRegions(std::string_view text) {
     std::vector<std::string> names;
     constexpr std::string_view separator="・";
     while (!text.empty()) {
@@ -55,5 +57,10 @@ std::vector<EewRegionRow> layoutEewRegions(std::string_view text,Measure measure
         if (split==text.npos) break;
         text.remove_prefix(split+separator.size());
     }
-    return layoutRegionNames(names,measure,columnWidth,rowWidth,3);
+    return names;
+}
+
+template<class Measure>
+std::vector<EewRegionRow> layoutEewRegions(std::string_view text,Measure measure,int columnWidth,int rowWidth) {
+    return layoutRegionNames(splitEewRegions(text),measure,columnWidth,rowWidth,3);
 }
