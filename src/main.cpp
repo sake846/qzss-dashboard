@@ -878,6 +878,7 @@ void label(int x, int y, const char *s, uint32_t color=ink, int size=24) {
     lcd().setFont(size==32 ? &fonts::lgfxJapanGothic_32 : size==20 ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothic_24);
     lcd().setTextColor(color);
     lcd().drawString(s,x,y);
+    if (color==bg) lcd().drawString(s,x+1,y);
 }
 
 void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
@@ -2622,21 +2623,21 @@ void drawSettings() {
         lcd().fillRoundRect(x,y,width,height,14,panel);
         label(x+18,y+10,title,muted,20);
     };
-    auto settingButton=[&](int x,int y,int width,int height,const char *text,uint32_t color=ink,int size=20,
+    auto settingButton=[&](int x,int y,int width,int height,const char *text,uint32_t color=ink,int size=18,
                            uint32_t fill=buttonBg) {
         lcd().fillRoundRect(x,y,width,height,10,fill);
         centered(x,y+(height-size)/2,width,text,color,size);
     };
-    label(42,26,"設定",ink,32);
+    label(42,26,"設定",ink,28);
     lcd().fillRoundRect(190,12,170,58,12,demo?amber:buttonBg);
-    centered(190,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber);
-    label(390,28,"変更は自動保存",muted,20);
+    centered(190,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber,18);
+    label(390,28,"変更は自動保存",muted,16);
 
     section(32,82,1216,372,"表示する通報");
     char summary[48];
     snprintf(summary,sizeof summary,"%u / %u 種を表示",
              unsigned(__builtin_popcount(displayMask&allHazards)),unsigned(std::size(filterOptions)));
-    label(250,100,summary,green,20);
+    label(250,100,summary,green,18);
     settingButton(900,88,144,44,"すべて",ink,18,buttonBg);
     settingButton(1056,88,176,44,"すべて解除",ink,18,buttonBg);
     for (unsigned i=0;i<std::size(filterOptions);++i) {
@@ -2667,14 +2668,14 @@ void drawSettings() {
 
     char timer[52]="自動切替   オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"自動切替   %u秒",intervals[intervalIndex]);
-    settingButton(32,626,232,70,timer,ink,20);
+    settingButton(32,626,232,70,timer,ink,18);
     char brightness[40];
     snprintf(brightness,sizeof brightness,"明るさ  %u%%",activeBrightness);
-    settingButton(278,626,232,70,brightness,ink,20);
+    settingButton(278,626,232,70,brightness,ink,18);
     const bool manual=dimming==Dimming::Manual;
-    settingButton(524,626,232,70,manual?"手動調光":"時刻調光",manual?ink:bg,20,manual?buttonBg:green);
+    settingButton(524,626,232,70,manual?"手動調光":"時刻調光",manual?ink:bg,18,manual?buttonBg:green);
     settingButton(770,626,232,70,powerSaveLabels[static_cast<unsigned>(powerSave)],ink,18);
-    settingButton(1016,626,232,70,"完了",bg,20,green);
+    settingButton(1016,626,232,70,"完了",bg,18,green);
 }
 
 void saveFilter() {
