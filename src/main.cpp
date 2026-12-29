@@ -905,16 +905,33 @@ void finishPage(std::vector<TextLine> &lines,unsigned rowsPerPage) {
 
 constexpr int marineColumnWidth=228;
 
-unsigned regionalGroupKey(RegionalDisplay::Category category) {
-    if (category.hazard==10 && (category.code==2 || category.code==21)) return 10*64+2;
-    return category.hazard*64+category.code;
+using RegionalGroupKey=std::pair<unsigned,unsigned>;
+
+RegionalGroupKey regionalGroupKey(RegionalDisplay::Category category,
+                          const std::vector<RegionalDisplay::Warning> &items) {
+    const bool marineClear=category.hazard==14 && category.code==0;
+    const bool allWeatherClear=category.hazard==10 && category.code==7 &&
+        (category.cleared || category.cancelled);
+    if (marineClear || allWeatherClear) {
+        // An untyped release joins the first active warning from the same issue.
+        const auto active=std::find_if(items.begin(),items.end(),[&](const auto &item) {
+            const auto c=item.category;
+            return c.hazard==category.hazard && c.issueSlot==category.issueSlot &&
+                !c.cleared && !c.cancelled &&
+                (marineClear || (c.code>=1 && c.code<=7));
+        });
+        if (active!=items.end()) category=active->category;
+    }
+    if (category.hazard==10 && category.code==21) category.code=2;
+    return {category.hazard*64+category.code,category.issueSlot};
 }
 
 // RegionalDisplay::order keeps repeated reports for each region together.
 unsigned regionCount(RegionalDisplay::Category category) {
     std::vector<unsigned> regions;
+    const auto group=regionalGroupKey(category,warnings);
     for (const auto &w:warnings)
-        if (regionalGroupKey(w.category)==regionalGroupKey(category) &&
+        if (regionalGroupKey(w.category,warnings)==group &&
             std::find(regions.begin(),regions.end(),w.region)==regions.end())
             regions.push_back(w.region);
     return regions.size();
@@ -923,34 +940,28 @@ unsigned regionCount(RegionalDisplay::Category category) {
 void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,unsigned hazard) {
     auto &lines=layout.lines;
     auto &warnings=layout.warnings;
-    const auto &issue=layout.issue;
     using Table=QzssDcrCodeTables::Id;
     RegionalDisplay::order(warnings);
-    const bool mixedTimes=std::any_of(warnings.begin(),warnings.end(),
-        [&issue](const auto &w){return w.header!=issue;});
     const bool weather=hazard==10;
     lcd().setFont(&fonts::lgfxJapanGothic_24);
-    std::vector<unsigned> groups;
+    std::vector<RegionalGroupKey> groups;
     for (const auto &w:warnings) {
-        if (w.category.hazard==hazard &&
-            std::find(groups.begin(),groups.end(),regionalGroupKey(w.category))==groups.end())
-            groups.push_back(regionalGroupKey(w.category));
+        if (w.category.hazard!=hazard) continue;
+        const auto group=regionalGroupKey(w.category,warnings);
+        if (std::find(groups.begin(),groups.end(),group)==groups.end()) groups.push_back(group);
     }
-    for (const auto group:groups) {
+    for (const auto &group:groups) {
         if (lines.size()%rowsPerPage) finishPage(lines,rowsPerPage);
         RegionalDisplay::Category prev{};
-        bool twoColumns=false,canPair=false;
+        bool canPair=false;
         for (const auto &w:warnings) {
-            if (w.category.hazard!=hazard || regionalGroupKey(w.category)!=group) continue;
+            if (w.category.hazard!=hazard || regionalGroupKey(w.category,warnings)!=group) continue;
             const uint32_t color=subdued?muted:categoryColor(w.category);
             std::string text=RegionalDisplay::name(weather?Table::WeatherForecastRegion:Table::MarineForecastRegion,w.region);
             if (w.status==1) text+="（訂正）";
             if (w.status==2) text+="（取消）";
-            if (prev!=w.category) {
-                twoColumns=!mixedTimes;
-                canPair=false;
-            }
-            const bool compact=twoColumns && lcd().textWidth(text.c_str())<=marineColumnWidth;
+            if (prev!=w.category) canPair=false;
+            const bool compact=lcd().textWidth(text.c_str())<=marineColumnWidth;
             if (compact && canPair && prev==w.category) {
                 lines.back().right=std::move(text);
                 canPair=false;
@@ -968,20 +979,14 @@ void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,
             if (prev!=w.category && lines.size()%rowsPerPage && rowsPerPage-lines.size()%rowsPerPage<2)
                 finishPage(lines,rowsPerPage);
             if (prev!=w.category || lines.size()%rowsPerPage==0) addHeading();
-            std::string stamp;
-            if (mixedTimes) {
-                const auto end=w.header.find("】 ");
-                stamp=end==std::string::npos?w.header:w.header.substr(end+std::strlen("】 "));
-                if (stamp.ends_with(" 発表")) stamp.resize(stamp.size()-std::strlen(" 発表"));
-            }
-            const int width=mixedTimes?284:482;
+            constexpr int width=482;
             const std::vector<std::string> name={text};
             const auto fragments=layoutRegionNames(name,[](const std::string &value) {
                 return lcd().textWidth(value.c_str());
             },width,width,1);
             for (unsigned i=0;i<fragments.size();++i) {
                 if (lines.size()%rowsPerPage==0) addHeading();
-                lines.push_back({fragments[i].cells[0],false,color,stamp});
+                lines.push_back({fragments[i].cells[0],false,color});
                 lines.back().continuation=i!=0;
                 lines.back().region=true;
             }
@@ -1944,9 +1949,9 @@ RegionalPageMap pageMap(RegionalDisplay::Category category) {
         result.overlay=view().groupMap(selected,!warnings.empty());
         return result;
     }
-    const unsigned group=regionalGroupKey(category);
+    const auto group=regionalGroupKey(category,warnings);
     for (const auto &w:warnings) {
-        if (regionalGroupKey(w.category)!=group) continue;
+        if (regionalGroupKey(w.category,warnings)!=group) continue;
         MapOverlay region;
         if (w.category.hazard==10)
             MapOverlayBuilder::addRegionCode(region,MapOverlayBuilder::Code::WeatherForecastRegion,w.region);

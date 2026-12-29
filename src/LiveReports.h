@@ -67,15 +67,18 @@ class LiveReports : public ReportList {
         using QzssDcr::getBits;
         if (a.hazard!=b.hazard || a.training!=b.training || a.dcx || b.dcx) return false;
         const int delta=issueOrder(a,b);
-        // These types can span multiple frames with the same issue time.
-        if (delta && (a.hazard==10 || a.hazard==11 || a.hazard==14))
+        // A regional release or cancellation only supersedes the listed areas.
+        const bool partialClear=(a.hazard==14 && (!x.code || info(a)==2)) ||
+            (a.hazard==10 && (clearWeather(a) || info(a)==2));
+        if (delta && !partialClear && (a.hazard==10 || a.hazard==11 || a.hazard==14))
             return x.area && delta>0;
-        if (x.area!=y.area) return false;
+        if (x.area!=y.area || (partialClear && !x.area)) return false;
         auto field=[](const Report &r,unsigned pos,unsigned len){return QzssDcr::getBits(r.frame,pos,len);};
         auto same=[&](unsigned pos,unsigned len){return field(a,pos,len)==field(b,pos,len);};
         bool cleared=false, wasClear=false;
         switch (a.hazard) {
         case 14:
+            if (info(a)==2 && x.code && x.code!=y.code) return false;
             cleared=!x.code; wasClear=!y.code;
             break;
         case 10:

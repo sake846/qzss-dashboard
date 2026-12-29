@@ -5,6 +5,7 @@ namespace RegionalDisplay {
 struct Category {
     unsigned hazard=0, code=0;
     bool cleared=false, cancelled=false;
+    unsigned issueSlot=0;
     bool operator==(const Category &) const = default;
     explicit operator bool() const { return hazard!=0; }
 };
@@ -22,6 +23,7 @@ inline std::string name(QzssDcrCodeTables::Id table,unsigned code) {
 inline void collect(std::vector<Warning> &items,const Report &r) {
     using QzssDcr::getBits;
     const auto status=getBits(r.frame,41,2);
+    const auto issueSlot=getBits(r.frame,21,20);
     const auto header=r.text.substr(0,r.text.find('\n'));
     const bool weather=r.hazard==10;
     const unsigned stride=weather?24:19;
@@ -30,7 +32,7 @@ inline void collect(std::vector<Warning> &items,const Report &r) {
         const unsigned region=getBits(r.frame,start+5+stride*i,weather?19:14);
         if (!region) continue;
         const unsigned code=getBits(r.frame,start+stride*i,5);
-        const Category category{r.hazard,code,weather?getBits(r.frame,53,3)==2:code==0,status==2};
+        const Category category{r.hazard,code,weather?getBits(r.frame,53,3)==2:code==0,status==2,issueSlot};
         const auto duplicate=std::find_if(items.begin(),items.end(),[&](const Warning &w) {
             return w.category==category && w.region==region && w.status==status;
         });
