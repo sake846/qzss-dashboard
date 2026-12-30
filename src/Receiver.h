@@ -538,6 +538,13 @@ class Receiver : public ReportList {
     bool receiveDcx(const uint8_t *frame,uint32_t now) {
         QzssDcx::Message decoded;
         if (!QzssDcx::decode(frame,decoded)) { ++failed; return false; }
+        // This dashboard decodes Japan's assigned DCX providers and known hazard codes.
+        // Do not retain reserved or unsupported CAMF headers as live reports.
+        if (!decoded.targetLayoutSupported || !QzssDcx::providerName(decoded.provider) ||
+            !QzssDcx::hazardName(decoded.hazard)) {
+            ++failed;
+            return false;
+        }
         if (!(displayMask&dcxFilterBit(decoded.provider))) return false;
         const auto id=QzssDcr::reportId(frame);
         lastFrameId=id;
