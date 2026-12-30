@@ -378,10 +378,31 @@ void setDimming(Dimming mode) {
     preferences.putUChar("dimming",static_cast<uint8_t>(mode));
     applyBrightness();
 }
-unsigned tonesLeft=0;
-uint32_t lastTone=0;
+struct SoundStep {
+    uint16_t frequency, duration, gap;
+    uint8_t gain;
+};
+constexpr uint8_t chimeWave[]={
+    128,162,191,212,224,226,220,210,199,188,178,171,165,158,149,139,
+    128,117,107,98,91,85,78,68,57,46,36,30,32,44,65,94
+};
+constexpr uint8_t alarmWave[]={
+    128,167,199,218,222,213,198,184,175,174,180,190,196,194,181,158,
+    128,98,75,62,60,66,76,82,81,72,58,43,34,38,57,89
+};
+constexpr SoundStep receiveChime[]={{1320,90,45,255}};
+constexpr SoundStep alarmChime[]={
+    {830,135,28,225},{1350,180,140,255},
+    {830,135,28,225},{1350,180,140,255},
+    {830,135,28,225},{1350,240,0,255}
+};
+enum class PlayingSound { None, Update, Alarm };
+PlayingSound playingSound=PlayingSound::None;
+size_t soundStep=0;
+uint32_t lastSoundStep=0,soundStepDelay=0;
 uint16_t updateSoundsPending=0;
-uint32_t lastUpdateAttempt=0;
+bool tapSoundPending=false;
+
 uint32_t lastFix=0;
 constexpr uint32_t fixTimeout=10000;
 
@@ -494,23 +515,14 @@ bool urgent(const Report &r) {
 
 void startAlarm() {
     if (!alarmLevel) return;
-    M5.Speaker.setVolume(soundVolumes[alarmLevel]);
-    tonesLeft=6;
-    lastTone=millis()-250u;
+    if (M5.Speaker.isPlaying(0)) M5.Speaker.stop(0);
+    playingSound=PlayingSound::Alarm;
+    soundStep=0;
+    soundStepDelay=0;
 }
 
 void playUpdateSound() {
-    if (updateSound==UpdateSound::Off) { updateSoundsPending=0; return; }
-    if (tonesLeft || M5.Speaker.isPlaying(0)) {
-        if (updateSoundsPending<255) ++updateSoundsPending;
-        return;
-    }
-    lastUpdateAttempt=millis();
-    M5.Speaker.setVolume(soundVolumes[updateLevel]);
-    if (!M5.Speaker.tone(660,125,0,true)) {
-        if (updateSoundsPending<255) ++updateSoundsPending;
-        Serial.println("Update sound playback failed");
-    }
+    if (updateSound!=UpdateSound::Off && updateSoundsPending<255) ++updateSoundsPending;
 }
 
 void soundNewReport(const Report &r) {
@@ -540,22 +552,43 @@ void soundNewReport(const Report &r) {
     playUpdateSound();
 }
 
-void updateAlarm(uint32_t now) {
-    if (tonesLeft) {
-        if (now-lastTone<250) return;
-        lastTone=now;
-        if (!M5.Speaker.tone(tonesLeft%2?880:1320,175,0,true)) {
-            Serial.println("Speaker playback failed");
-            tonesLeft=0;
-            return;
+void serviceSounds(uint32_t now) {
+    const bool tap=tapSoundPending;
+    tapSoundPending=false;
+    if (updateSound==UpdateSound::Off) updateSoundsPending=0;
+    if (now-lastSoundStep<soundStepDelay || M5.Speaker.isPlaying(0)) return;
+
+    const bool alarm=playingSound==PlayingSound::Alarm;
+    if (soundStep>=(alarm?std::size(alarmChime):std::size(receiveChime)))
+        playingSound=PlayingSound::None;
+    if (playingSound==PlayingSound::None && updateSoundsPending) {
+        --updateSoundsPending;
+        playingSound=PlayingSound::Update;
+        soundStep=0;
+    }
+    if (playingSound==PlayingSound::None) {
+        if (tap) {
+            M5.Speaker.setVolume(soundVolumes[updateLevel]);
+            M5.Speaker.tone(1480,24,0,true);
         }
-        --tonesLeft;
         return;
     }
-    if (updateSoundsPending && !M5.Speaker.isPlaying(0) && now-lastUpdateAttempt>=250) {
-        --updateSoundsPending;
-        playUpdateSound();
+
+    const bool alarmStep=playingSound==PlayingSound::Alarm;
+    const auto &step=alarmStep?alarmChime[soundStep]:receiveChime[soundStep];
+    const auto volume=soundVolumes[alarmStep?alarmLevel:updateLevel];
+    M5.Speaker.setVolume(volume*step.gain/255);
+    const auto &wave=alarmStep?alarmWave:chimeWave;
+    if (!M5.Speaker.tone(step.frequency,step.duration,0,true,wave,std::size(wave))) {
+        Serial.println("Speaker playback failed");
+        playingSound=PlayingSound::None;
+        soundStep=0;
+        soundStepDelay=0;
+        return;
     }
+    lastSoundStep=now;
+    soundStepDelay=step.duration+step.gap;
+    ++soundStep;
 }
 
 bool parseNmeaCoordinate(const char *value, const char *hemisphere, bool latitude, double &coordinate) {
@@ -2955,9 +2988,12 @@ void loop() {
             } else if (touch.y>=510 && touch.y<550 && touch.x>=464 && touch.x<816) {
                 alarmLevel=(alarmLevel+1)%std::size(soundVolumes);
                 preferences.putUChar("alarm",alarmLevel);
-                tonesLeft=0;
-                M5.Speaker.stop(0);
-            } else if (touch.y>=558 && touch.y<600 && touch.x>=464 && touch.x<816) {
+                if (playingSound==PlayingSound::Alarm) {
+                    playingSound=PlayingSound::None;
+                    soundStepDelay=0;
+                    M5.Speaker.stop(0);
+                }
+            } else if (touch.y>=settingsSecondButtonY && touch.y<settingsSecondButtonY+settingsButtonHeight && touch.x>=464 && touch.x<816) {
                 startAlarm();
             } else if (touch.y>=88 && touch.y<132 && touch.x>=900 && touch.x<1044) {
                 displayMask=allHazards;
@@ -3102,7 +3138,7 @@ void loop() {
             markDirty(mapFrameDirty || !mapFrameAvailable?renderMap:renderMarker);
     }
     uint32_t now=millis();
-    updateAlarm(now);
+    serviceSounds(now);
     serviceDisplayPower(now);
     if (!settingsMode && !screenBlank() && reportTintRemaining &&
         now-reportDrawnAt>=reportTintRemaining) {
