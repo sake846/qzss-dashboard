@@ -36,6 +36,7 @@ uint32_t lastBinaryDcr=0;
 uint32_t lastReceiverStatsSync=0;
 bool demo=false;
 bool includeRemoteIslands=false;
+bool largeText=false;
 bool browsing=false;
 uint32_t lastTurn=0, lastExpiry=0;
 constexpr unsigned intervals[]={0,5,10,15,30,60};
@@ -922,10 +923,13 @@ void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
 }
 
 bool isNankaiGroup(unsigned index);
-unsigned pageRows() { return isNankaiGroup(selected)?13:rows; }
+unsigned pageRows() { return isNankaiGroup(selected)?13:largeText?12:rows; }
+int reportTextSize(bool fullWidth,bool instruction=false) {
+    return largeText || fullWidth || instruction?32:24;
+}
 
-std::vector<EewRegionRow> headerLines(const std::string &title,int width) {
-    lcd().setFont(&fonts::lgfxJapanGothic_24);
+std::vector<EewRegionRow> headerLines(const std::string &title,int width,int size=24) {
+    lcd().setFont(size==32?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
     return layoutRegionNames(std::vector<std::string>{title},[](const std::string &value) {
         return lcd().textWidth(value.c_str());
     },width,width,1);
@@ -980,7 +984,7 @@ void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,
     using Table=QzssDcrCodeTables::Id;
     RegionalDisplay::order(warnings);
     const bool weather=hazard==10;
-    lcd().setFont(&fonts::lgfxJapanGothic_24);
+    lcd().setFont(largeText?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
     std::vector<RegionalGroupKey> groups;
     for (const auto &w:warnings) {
         if (w.category.hazard!=hazard) continue;
@@ -1032,7 +1036,7 @@ void appendRegionalLines(ReportLayout &layout,unsigned rowsPerPage,bool subdued,
         }
         if (lines.size()%rowsPerPage) finishPage(lines,rowsPerPage);
     }
-    lcd().setFont(&fonts::lgfxJapanGothic_24);
+    lcd().setFont(largeText?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
 }
 
 bool isNankaiGroup(unsigned index) {
@@ -1058,8 +1062,8 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
     const bool fullWidth=std::all_of(members.begin(),members.end(),[](const auto *r) {
         return !r->dcx && r->hazard==4;
     });
-    const unsigned rowsPerPage=fullWidth?13:rows;
-    lcd().setFont(fullWidth?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
+    const unsigned rowsPerPage=fullWidth?13:largeText?12:rows;
+    lcd().setFont(largeText||fullWidth?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
     const int maxLineWidth=fullWidth?1202:488;
     for (const auto *item:members) {
         const auto &r=*item;
@@ -1104,14 +1108,14 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
             const auto titleEnd=body.find('\n');
             const std::string sectionTitle(body.substr(0,titleEnd));
             sections.push_back({lines.size(),sectionTitle,stamp,reportHeadingColor(report)});
-            if (!member && headerLines(sectionTitle,maxLineWidth-19).size()<=2) {
+            if (!member && headerLines(sectionTitle,maxLineWidth-19,largeText?32:24).size()<=2) {
                 if (titleEnd==body.npos) body={};
                 else body.remove_prefix(titleEnd+1);
             } else if (member && !browsing) {
                 lines.push_back({stamp,true,reportColor(report)});
             }
         }
-        bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-19).size()>2);
+        bool title=member!=0 || (!sections.empty() && headerLines(sections.back().title,maxLineWidth-19,largeText?32:24).size()>2);
         bool instruction=false,region=false,atLineStart=true;
         bool wrappedLine=false;
         bool paragraphStart=false;
@@ -1158,7 +1162,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                     });
                 if (group!=report.regionGroups.end()) {
                     const unsigned columns=!report.dcx && report.hazard==3?3:2;
-                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    lcd().setFont(largeText?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
                     auto regionRows=layoutRegionNames(group->regions,[](const std::string &value) {
                         return lcd().textWidth(value.c_str());
                     },columns==3?150:marineColumnWidth,482,columns);
@@ -1217,7 +1221,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 if (report.dcx && !report.targets.empty() &&
                     std::find(report.targets.begin(),report.targets.end(),body.substr(0,body.find('\n'))) !=
                         report.targets.end()) {
-                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    lcd().setFont(largeText?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
                     const bool prefectureTargets=report.map.prefectures && report.map.details.empty();
                     const unsigned columns=prefectureTargets?3:2;
                     const int columnWidth=prefectureTargets?150:marineColumnWidth;
@@ -1264,7 +1268,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 if (raw.empty()) paragraphStart=true;
                 if (!report.dcx && report.hazard==1 &&
                     std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end()) {
-                    lcd().setFont(&fonts::lgfxJapanGothic_24);
+                    lcd().setFont(largeText?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
                     const auto names=splitEewRegions(raw);
                     std::vector<std::string> previousNames;
                     for (const auto &target:report.previousTargets) {
@@ -1297,7 +1301,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 instruction=std::find(report.instructions.begin(),report.instructions.end(),raw)!=report.instructions.end();
                 region=!instruction && !raw.empty() &&
                     std::find(report.targets.begin(),report.targets.end(),raw)!=report.targets.end();
-                lcd().setFont(fullWidth || instruction?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
+                lcd().setFont(reportTextSize(fullWidth,instruction)==32?&fonts::lgfxJapanGothic_32:&fonts::lgfxJapanGothic_24);
                 atLineStart=false;
             }
             size_t n=1;
@@ -2610,8 +2614,8 @@ void drawReport() {
         while (end>start && lines[end-1].text.empty()) --end;
         auto rowHeight=[&](const TextLine &line) {
             if (fullWidth) return 35;
-            if (line.sectionLabel) return 24;
-            return line.instruction?33:30;
+            if (line.sectionLabel) return largeText?28:24;
+            return largeText?38:line.instruction?33:30;
         };
         auto sectionGap=[&](size_t i) {
             if (i==start || lines[i].continuation) return 0;
@@ -2635,7 +2639,7 @@ void drawReport() {
             const int height=rowHeight(line);
             rowY+=height;
             if (line.sectionLabel) {
-                label(cardX+7,y+1,line.text.c_str(),line.color?line.color:muted,20);
+                label(cardX+7,y+1,line.text.c_str(),line.color?line.color:muted,largeText?24:20);
                 continue;
             }
             if (line.instruction) {
@@ -2645,16 +2649,17 @@ void drawReport() {
                 continue;
             }
             if (line.title) {
-                if (!line.continuation) lcd().fillRoundRect(cardX,y+5,3,19,1,line.color?line.color:accent);
-                label(cardX+9,y+3,line.text.c_str(),line.color?line.color:accent,fullWidth?32:24);
+                if (!line.continuation)
+                    lcd().fillRoundRect(cardX,y+(largeText?4:5),3,largeText?26:19,1,line.color?line.color:accent);
+                label(cardX+9,y+3,line.text.c_str(),line.color?line.color:accent,largeText||fullWidth?32:24);
                 continue;
             }
             if (line.eewColumns) {
                 auto drawArea=[&](int x,const std::string &name,unsigned column) {
                     if (name.empty()) return;
                     const uint32_t markerColor=line.color?line.color:ink;
-                    lcd().fillCircle(x+8,y+14,4,markerColor);
-                    label(x+20,y+4,name.c_str(),bodyColor(line.receivedAt[column]),24);
+                    lcd().fillCircle(x+8,y+height/2,4,markerColor);
+                    label(x+20,y+4,name.c_str(),bodyColor(line.receivedAt[column]),largeText?32:24);
                 };
                 drawArea(px+16,line.text,0);
                 drawArea(px+182,line.right,1);
@@ -2664,8 +2669,8 @@ void drawReport() {
             if (!line.right.empty()) {
                 auto drawArea=[&](int x,const std::string &name,std::optional<uint32_t> receivedAt) {
                     const uint32_t markerColor=line.color?line.color:ink;
-                    lcd().fillCircle(x+8,y+15,4,markerColor);
-                    label(x+20,y+3,name.c_str(),bodyColor(receivedAt),24);
+                    lcd().fillCircle(x+8,y+height/2,4,markerColor);
+                    label(x+20,y+3,name.c_str(),bodyColor(receivedAt),largeText?32:24);
                 };
                 drawArea(px+16,line.text,line.receivedAt[0]);
                 drawArea(px+270,line.right,line.receivedAt[1]);
@@ -2673,10 +2678,10 @@ void drawReport() {
             }
             const uint32_t markerColor=line.color?line.color:ink;
             const bool bulleted=line.region || line.color;
-            if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+14,4,markerColor);
+            if (bulleted && !line.continuation) lcd().fillCircle(px+24,y+height/2,4,markerColor);
             const int x=bulleted?px+36:cardX+9;
             if (!line.text.empty())
-                label(x,y+3,line.text.c_str(),bodyColor(line.receivedAt[0]),fullWidth?32:24);
+                label(x,y+3,line.text.c_str(),bodyColor(line.receivedAt[0]),largeText||fullWidth?32:24);
             if (!line.stamp.empty() && !line.continuation) {
                 lcd().setFont(&fonts::lgfxJapanGothic_24);
                 const int stampX=cardX+cardWidth-lcd().textWidth(line.stamp.c_str());
@@ -2706,10 +2711,14 @@ void drawReport() {
 }
 
 
+constexpr int settingsBulkY=82,settingsBulkHeight=48;
+constexpr int settingsFilterY=134,settingsFilterPitch=55,settingsFilterHeight=50;
+constexpr int settingsFirstButtonY=502,settingsSecondButtonY=557,settingsButtonHeight=50;
+
 void drawSettings() {
     auto section=[&](int x,int y,int width,int height,const char *title) {
         lcd().fillRoundRect(x,y,width,height,14,panel);
-        label(x+18,y+10,title,muted,20);
+        label(x+18,y+4,title,muted,20);
     };
     auto settingButton=[&](int x,int y,int width,int height,const char *text,uint32_t color=ink,int size=18,
                            uint32_t fill=buttonBg) {
@@ -2721,38 +2730,38 @@ void drawSettings() {
     centered(190,29,170,demo?"デモ終了":"デモ開始",demo?bg:amber,18);
     label(390,28,"変更は自動保存",muted,16);
 
-    section(32,82,1216,372,"表示する通報");
+    section(32,76,1216,394,"表示する通報");
     char summary[48];
     snprintf(summary,sizeof summary,"%u / %u 種を表示",
              unsigned(__builtin_popcount(displayMask&allHazards)),unsigned(std::size(filterOptions)));
-    label(250,100,summary,green,18);
-    settingButton(900,88,144,44,"すべて",ink,18,buttonBg);
-    settingButton(1056,88,176,44,"すべて解除",ink,18,buttonBg);
+    label(250,96,summary,green,18);
+    settingButton(900,settingsBulkY,144,settingsBulkHeight,"すべて",ink,18,buttonBg);
+    settingButton(1056,settingsBulkY,176,settingsBulkHeight,"すべて解除",ink,18,buttonBg);
     for (unsigned i=0;i<std::size(filterOptions);++i) {
         const unsigned column=i/6,row=i%6;
         const int x=52+static_cast<int>(column)*396;
-        const int y=142+static_cast<int>(row)*50;
+        const int y=settingsFilterY+static_cast<int>(row)*settingsFilterPitch;
         const bool enabled=displayMask&(uint32_t{1}<<filterOptions[i].bit);
-        lcd().fillRoundRect(x,y,380,42,10,enabled?0x153443:buttonBg);
-        label(x+14,y+12,filterOptions[i].label,enabled?ink:muted,18);
-        lcd().fillRoundRect(x+308,y+6,58,30,15,enabled?green:0x395267);
-        lcd().fillCircle(x+(enabled?352:322),y+21,11,enabled?bg:ink);
+        lcd().fillRoundRect(x,y,380,settingsFilterHeight,10,enabled?0x153443:buttonBg);
+        label(x+14,y+(settingsFilterHeight-24)/2,filterOptions[i].label,enabled?ink:muted,18);
+        lcd().fillRoundRect(x+308,y+(settingsFilterHeight-30)/2,58,30,15,enabled?green:0x395267);
+        lcd().fillCircle(x+(enabled?352:322),y+settingsFilterHeight/2,11,enabled?bg:ink);
     }
 
     const bool enabledUpdate=updateSound!=UpdateSound::Off;
-    section(32,470,384,140,"更新通知音");
-    settingButton(48,510,352,38,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted,18);
-    settingButton(48,558,176,38,updateVolumeLabels[updateLevel-1],enabledUpdate?ink:muted,18,
-                  enabledUpdate?buttonBg:panel);
-    settingButton(232,558,168,38,"試聴",enabledUpdate?ink:muted,18,enabledUpdate?buttonBg:panel);
+    section(32,476,384,142,"更新通知音");
+    settingButton(48,settingsFirstButtonY,352,settingsButtonHeight,updateLabels[static_cast<unsigned>(updateSound)],enabledUpdate?green:muted,18);
+    settingButton(48,settingsSecondButtonY,176,settingsButtonHeight,updateVolumeLabels[updateLevel-1],ink,18);
+    settingButton(232,settingsSecondButtonY,168,settingsButtonHeight,"試聴",enabledUpdate?ink:muted,18,enabledUpdate?buttonBg:panel);
 
-    section(448,470,384,140,"警報音");
-    settingButton(464,510,352,38,alarmLabels[alarmLevel],alarmLevel?green:muted,18);
-    settingButton(464,558,352,38,"警報音を試聴",alarmLevel?ink:muted,18,alarmLevel?buttonBg:panel);
+    section(448,476,384,142,"警報音");
+    settingButton(464,settingsFirstButtonY,352,settingsButtonHeight,alarmLabels[alarmLevel],alarmLevel?green:muted,18);
+    settingButton(464,settingsSecondButtonY,352,settingsButtonHeight,"警報音を試聴",alarmLevel?ink:muted,18,alarmLevel?buttonBg:panel);
 
-    section(864,470,384,140,"地図・受信");
-    settingButton(880,510,352,38,includeRemoteIslands?"縮尺：離島を含める":"縮尺：離島を含めない",ink,18);
-    settingButton(880,558,352,38,gnssPortLabels[static_cast<unsigned>(gnssPortMode)],ink,18);
+    section(864,476,384,142,"地図・受信");
+    settingButton(880,settingsFirstButtonY,168,settingsButtonHeight,includeRemoteIslands?"離島を含む":"離島を除く",ink,18);
+    settingButton(1064,settingsFirstButtonY,168,settingsButtonHeight,largeText?"本文 大きめ":"本文 標準",largeText?green:ink,18);
+    settingButton(880,settingsSecondButtonY,352,settingsButtonHeight,gnssPortLabels[static_cast<unsigned>(gnssPortMode)],ink,18);
 
     char timer[52]="自動切替   オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"自動切替   %u秒",intervals[intervalIndex]);
@@ -2888,6 +2897,7 @@ void setup() {
     if (mode==1 || mode==2) dimming=Dimming::Clock;
     applyBrightness();
     includeRemoteIslands=preferences.getBool("mapIslands",false);
+    largeText=preferences.getBool("largeText",false);
     displayMask=preferences.getUInt("display2",allHazards)&allHazards;
     rx.setDisplayMask(displayMask);
     if (gnssDecodeWorker.start(displayMask))
@@ -2922,6 +2932,7 @@ void loop() {
     const bool swipeArea=dashboard && !receiverDetails &&
         touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
         touch.base_y>=66 && touch.base_y<704;
+
     if (dashboard && touch.isPressed()) lastTurn=millis();
     if (dashboard && !receiverDetails && !fullWidthBody && touch.wasPressed() &&
         touch.y>=74 && touch.y<696 && touch.x>=572 && touch.x<1256) {
@@ -2959,14 +2970,14 @@ void loop() {
                 demo=!demo;
                 browsing=settingsMode=false;
                 selectReport(0);
-            } else if (touch.y>=510 && touch.y<550 && touch.x>=48 && touch.x<400) {
+            } else if (touch.y>=settingsFirstButtonY && touch.y<settingsFirstButtonY+settingsButtonHeight && touch.x>=48 && touch.x<400) {
                 const auto mode=(static_cast<unsigned>(updateSound)+1)%std::size(updateLabels);
                 updateSound=static_cast<UpdateSound>(mode);
                 preferences.putUChar("updateSound",mode);
-            } else if (touch.y>=558 && touch.y<600 && touch.x>=48 && touch.x<224) {
+            } else if (touch.y>=settingsSecondButtonY && touch.y<settingsSecondButtonY+settingsButtonHeight && touch.x>=48 && touch.x<224) {
                 updateLevel=updateLevel%std::size(updateVolumeLabels)+1;
                 preferences.putUChar("updateLevel",updateLevel);
-            } else if (touch.y>=558 && touch.y<600 && touch.x>=232 && touch.x<400) {
+            } else if (touch.y>=settingsSecondButtonY && touch.y<settingsSecondButtonY+settingsButtonHeight && touch.x>=232 && touch.x<400) {
                 if (updateSound!=UpdateSound::Off) playUpdateSound();
             } else if (touch.y>=626 && touch.y<696 && touch.x>=1016) {
                 settingsMode=false;
@@ -2978,14 +2989,21 @@ void loop() {
                 setDimming(Dimming::Manual);
             } else if (touch.y>=626 && touch.y<696 && touch.x>=524 && touch.x<756) {
                 setDimming(dimming==Dimming::Manual?Dimming::Clock:Dimming::Manual);
-            } else if (touch.y>=510 && touch.y<550 && touch.x>=880 && touch.x<1232) {
+            } else if (touch.y>=settingsFirstButtonY && touch.y<settingsFirstButtonY+settingsButtonHeight && touch.x>=1064 && touch.x<1232) {
+                largeText=!largeText;
+                preferences.putBool("largeText",largeText);
+                pageCounts.clear();
+                pageCountSource=nullptr;
+                pageCountsDirty=true;
+                selectReport(selected);
+            } else if (touch.y>=settingsFirstButtonY && touch.y<settingsFirstButtonY+settingsButtonHeight && touch.x>=880 && touch.x<1048) {
                 includeRemoteIslands=!includeRemoteIslands;
                 preferences.putBool("mapIslands",includeRemoteIslands);
                 mapFrameDirty=true;
             } else if (touch.y>=626 && touch.y<696 && touch.x>=32 && touch.x<264) {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
-            } else if (touch.y>=510 && touch.y<550 && touch.x>=464 && touch.x<816) {
+            } else if (touch.y>=settingsFirstButtonY && touch.y<settingsFirstButtonY+settingsButtonHeight && touch.x>=464 && touch.x<816) {
                 alarmLevel=(alarmLevel+1)%std::size(soundVolumes);
                 preferences.putUChar("alarm",alarmLevel);
                 if (playingSound==PlayingSound::Alarm) {
@@ -2995,26 +3013,26 @@ void loop() {
                 }
             } else if (touch.y>=settingsSecondButtonY && touch.y<settingsSecondButtonY+settingsButtonHeight && touch.x>=464 && touch.x<816) {
                 startAlarm();
-            } else if (touch.y>=88 && touch.y<132 && touch.x>=900 && touch.x<1044) {
+            } else if (touch.y>=settingsBulkY && touch.y<settingsBulkY+settingsBulkHeight && touch.x>=900 && touch.x<1044) {
                 displayMask=allHazards;
                 saveFilter();
-            } else if (touch.y>=88 && touch.y<132 && touch.x>=1056 && touch.x<1232) {
+            } else if (touch.y>=settingsBulkY && touch.y<settingsBulkY+settingsBulkHeight && touch.x>=1056 && touch.x<1232) {
                 displayMask=0;
                 saveFilter();
             } else if (touch.y>=626 && touch.y<696 && touch.x>=770 && touch.x<1002) {
                 powerSave=static_cast<PowerSaveMode>((static_cast<unsigned>(powerSave)+1)%std::size(powerSaveLabels));
                 preferences.putUChar("powerSave",static_cast<uint8_t>(powerSave));
                 wakeDisplay(millis());
-            } else if (touch.y>=558 && touch.y<600 && touch.x>=880 && touch.x<1232) {
+            } else if (touch.y>=settingsSecondButtonY && touch.y<settingsSecondButtonY+settingsButtonHeight && touch.x>=880 && touch.x<1232) {
                 gnssPortMode=static_cast<GnssPortMode>((static_cast<unsigned>(gnssPortMode)+1)%std::size(gnssPortLabels));
                 preferences.putUChar("gnssPort",static_cast<uint8_t>(gnssPortMode));
                 applyGnssPortMode();
-            } else if (touch.y>=142 && touch.y<440) {
+            } else if (touch.y>=settingsFilterY && touch.y<settingsFilterY+6*settingsFilterPitch) {
                 const int col=touch.x>=844?2:touch.x>=448?1:0;
-                const int row=(touch.y-142)/50;
+                const int row=(touch.y-settingsFilterY)/settingsFilterPitch;
                 const unsigned index=static_cast<unsigned>(col*6+row);
                 const int left=52+col*396;
-                if (col<3 && touch.y-(142+row*50)<42 && touch.x>=left && touch.x<left+380 &&
+                if (col<3 && touch.y-(settingsFilterY+row*settingsFilterPitch)<settingsFilterHeight && touch.x>=left && touch.x<left+380 &&
                     row>=0 && row<6 && index<std::size(filterOptions)) {
                     displayMask ^= uint32_t{1}<<filterOptions[index].bit;
                     saveFilter();
