@@ -110,6 +110,12 @@ constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails|rend
 uint8_t dirtyRegions=renderAll;
 void markDirty(uint8_t regions=renderAll) { dirty=true; dirtyRegions|=regions; }
 bool receiverDetails=false;
+bool rawFrameOverlay=false;
+uint8_t rawFrameSnapshot[32]{};
+uint8_t rawFrameSatellite=0;
+bool rawFrameDcx=false;
+uint32_t rawPressStarted=0;
+bool rawPressTracking=false;
 bool drawnReportFullWidth=false;
 bool tapActionPendingRelease=false;
 bool mapZoomed=false;
@@ -1626,6 +1632,56 @@ void drawReceiverDetails(uint32_t now) {
     drawReceiverDetailsValues(now,true);
 }
 
+void openRawFrameOverlay() {
+    const auto &reports=view();
+    if (!reports.groupCount() || selected>=reports.groupCount()) return;
+    const auto &report=reports.groupMember(selected,0);
+    std::memcpy(rawFrameSnapshot,report.frame,sizeof rawFrameSnapshot);
+    rawFrameSatellite=static_cast<uint8_t>(report.sv);
+    rawFrameDcx=report.dcx;
+    rawFrameOverlay=true;
+    markDirty(renderDetails);
+}
+
+void drawRawFrameOverlay() {
+    lcd().fillRoundRect(186,112,908,496,20,bg);
+    lcd().drawRoundRect(186,112,908,496,20,rule);
+    lcd().fillRoundRect(206,132,868,64,12,buttonBg);
+    label(232,148,"解析用の生データ",ink,32);
+    label(832,156,"タップで閉じる",muted,20);
+
+    char metadata[80];
+    snprintf(metadata,sizeof metadata,"衛星 J%02u  /  MT%u  /  CRC OK",
+             rawFrameSatellite,rawFrameDcx?44:43);
+    label(232,222,metadata,green,24);
+    label(232,270,"L1S 生電文（250 bit / 16進数）",muted,24);
+
+    constexpr char hexDigits[]="0123456789ABCDEF";
+    char raw[64]{};
+    for (unsigned i=0;i<31;++i) {
+        raw[i*2]=hexDigits[rawFrameSnapshot[i]>>4];
+        raw[i*2+1]=hexDigits[rawFrameSnapshot[i]&0x0f];
+    }
+    raw[62]=hexDigits[rawFrameSnapshot[31]>>4];
+    raw[63]='\0';
+    char first[33],second[32];
+    std::memcpy(first,raw,32); first[32]='\0';
+    std::memcpy(second,raw+32,31); second[31]='\0';
+    label(232,322,first,infoBlue,24);
+    label(232,366,second,infoBlue,24);
+
+    if (rawFrameDcx) {
+        char fields[96];
+        snprintf(fields,sizeof fields,"CAMF  A1=%u  A2=%u  A3=%u  A4=%u",
+                 QzssDcr::getBits(rawFrameSnapshot,24,2),
+                 QzssDcr::getBits(rawFrameSnapshot,26,9),
+                 QzssDcr::getBits(rawFrameSnapshot,35,5),
+                 QzssDcr::getBits(rawFrameSnapshot,40,7));
+        label(232,430,fields,ink,24);
+    }
+    label(232,490,"本文を5秒長押しすると表示できます",muted,20);
+}
+
 struct MapRange { const char *name; double lat,lon,height; };
 constexpr MapRange japanOverview={"自動",35.2,134.5,27.5};
 MapRange viewport=japanOverview;
@@ -2926,21 +2982,39 @@ void loop() {
     const int dx=touch.distanceX(),dy=touch.distanceY();
     const bool wakeTouch=screenBlank() && touch.wasPressed();
     if (touch.isPressed()) wakeDisplay(millis());
-    if (wakeTouch) tapActionPendingRelease=true;
-    const bool dashboard=!settingsMode && !wakeTouch;
+    if (wakeTouch) {
+        tapActionPendingRelease=true;
+        tapSoundPending=true;
+    }
+    const bool dashboard=!settingsMode && !wakeTouch && !rawFrameOverlay;
     const bool fullWidthBody=isNankaiGroup(selected);
-    const bool swipeArea=dashboard && !receiverDetails &&
+    const bool swipeArea=dashboard && !receiverDetails && !rawFrameOverlay &&
         touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
         touch.base_y>=66 && touch.base_y<704;
-
+    const uint32_t touchNow=millis();
+    if (touch.wasPressed() && swipeArea) {
+        rawPressStarted=touchNow;
+        rawPressTracking=true;
+    }
+    if (touch.wasReleased()) rawPressTracking=false;
+    if (rawPressTracking && touch.isPressed()) {
+        if (abs(dx)>touchTapSlop || abs(dy)>touchTapSlop) rawPressTracking=false;
+        else if (touchNow-rawPressStarted>=5000 && view().groupCount()) {
+            rawPressTracking=false;
+            openRawFrameOverlay();
+            tapActionPendingRelease=true;
+        }
+    }
     if (dashboard && touch.isPressed()) lastTurn=millis();
     if (dashboard && !receiverDetails && !fullWidthBody && touch.wasPressed() &&
         touch.y>=74 && touch.y<696 && touch.x>=572 && touch.x<1256) {
+        tapSoundPending=true;
         toggleMapZoom(touch.x,touch.y);
         tapActionPendingRelease=true;
     }
     if (dashboard && !receiverDetails && touch.wasPressed() &&
         touch.y>=4 && touch.y<62 && touch.x>=1158 && touch.x<1272) {
+        tapSoundPending=true;
         settingsMode=true;
         tapActionPendingRelease=true;
         markDirty();
@@ -2957,7 +3031,11 @@ void loop() {
             touch.x=touch.base_x;
             touch.y=touch.base_y;
         }
-        if (receiverDetails) {
+        tapSoundPending=true;
+        if (rawFrameOverlay) {
+            rawFrameOverlay=false;
+            markDirty(renderDetails);
+        } else if (receiverDetails) {
             receiverDetails=false;
             markDirty(renderDetails);
         } else if (settingsMode) {
@@ -3168,7 +3246,7 @@ void loop() {
         if (live.expire(now)) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
-    if (!screenBlank() && !settingsMode && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
+    if (!screenBlank() && !settingsMode && !rawFrameOverlay && !browsing && view().count && seconds && now-lastTurn>=seconds*1000u) {
         if ((page+1)*pageRows()<lines.size()) {
             showReportPage(page+1);
         }
@@ -3189,12 +3267,13 @@ void loop() {
     if (dirty && !screenBlank()) {
         const bool full=surface!=&canvas || dirtyRegions==renderAll;
         const bool fullWidth=isNankaiGroup(selected);
-        const bool restoreDetails=(dirtyRegions&renderDetails) && !receiverDetails;
+        const bool detailsOverlay=receiverDetails || rawFrameOverlay;
+        const bool restoreDetails=(dirtyRegions&renderDetails) && !detailsOverlay;
         const bool redrawStatus=full || (dirtyRegions&renderStatus);
         const bool redrawBody=full || restoreDetails || (dirtyRegions&renderBody);
         const bool redrawMap=!fullWidth && (full || restoreDetails || (dirtyRegions&renderMap) ||
-            (receiverDetails && (dirtyRegions&renderMarker)));
-        const bool redrawDetails=receiverDetails &&
+            (detailsOverlay && (dirtyRegions&renderMarker)));
+        const bool redrawDetails=detailsOverlay &&
             (full || (dirtyRegions&renderDetails) || redrawBody || redrawMap);
         MarkerRegion marker{0,0,0,0};
         if (full) lcd().fillScreen(bg);
@@ -3220,7 +3299,10 @@ void loop() {
             else if (!fullWidth && mapFrameAvailable && (dirtyRegions&renderMarker))
                 marker=redrawMapMarker();
             if (redrawBody) drawReport();
-            if (redrawDetails) drawReceiverDetails(now);
+            if (redrawDetails) {
+                if (receiverDetails) drawReceiverDetails(now);
+                else drawRawFrameOverlay();
+            }
         }
         if (surface==&canvas && !settingsDrawnDirect) {
             if (full) canvas.pushSprite(0,0);
