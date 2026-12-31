@@ -328,6 +328,7 @@ uint32_t lastScreenActivity=0;
 bool batteryDischarging=false,restoreBacklightAfterDraw=false;
 
 bool screenBlank() { return idleDisplay==IdleDisplay::Blank; }
+bool aquariumModeActive() { return aquariumOnly && !batteryDischarging; }
 
 void applyBrightness() {
     unsigned percent=manualBrightness;
@@ -3243,7 +3244,7 @@ void loop() {
                         demoReports.load();
                         demoReports.setDisplayMask(displayMask);
                         selectReport(0);
-                    } else if (!aquariumOnly) {
+                    } else if (!aquariumModeActive()) {
                         refreshLive(false);
                     }
                 }
@@ -3314,7 +3315,7 @@ void loop() {
                        touch.x>=settingsDoneX && touch.x<settingsDoneX+settingsDoneWidth) {
                 filterSettingsMode=false;
                 settingsMode=false;
-                if (!aquariumOnly || demo) refreshLive(!demo);
+                if (!aquariumModeActive() || demo) refreshLive(!demo);
             }
             markDirty(settingsMode?renderBody:renderAll);
         } else if (demo && touch.y<62 && touch.x>=930 && touch.x<1046) {
@@ -3408,7 +3409,7 @@ void loop() {
             }
         }
     }
-    if (liveRefreshPending && !aquariumOnly) refreshLive(focusLiveRefresh);
+    if (liveRefreshPending && !aquariumModeActive()) refreshLive(focusLiveRefresh);
     if (mapFrameReady && !settingsMode && !isNankaiGroup(selected)) {
         bool moved=mapFrameGpsValid!=gpsFix;
         if (gpsFix && mapFrameGpsValid) {
@@ -3439,11 +3440,11 @@ void loop() {
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
         if (dimming==Dimming::Clock) applyBrightness();
-        if (live.expire(now) && !aquariumOnly) refreshLive(false);
+        if (live.expire(now) && !aquariumModeActive()) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
     const uint32_t rotationDelay=seconds*1000u*(largeText?2u:1u);
-    if (!screenBlank() && !settingsMode && !rawFrameOverlay && (!aquariumOnly || demo) &&
+    if (!screenBlank() && !settingsMode && !rawFrameOverlay && (!aquariumModeActive() || demo) &&
         view().count && seconds && now-lastTurn>=rotationDelay) {
         if ((page+1)*pageRows()<lines.size()) {
             showReportPage(page+1);
@@ -3457,7 +3458,7 @@ void loop() {
         lastTurn=now;
     }
     if (gnssModule==GnssModule::At6668 && (!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
-    const bool aquariumIdle=!settingsMode && !demo &&
+    const bool aquariumIdle=!batteryDischarging && !settingsMode && !demo &&
         !receiverDetails && !rawFrameOverlay && (aquariumOnly || view().groupCount()==0);
     static bool aquariumWasIdle=false;
     if (aquariumWasIdle && !aquariumIdle) markDirty(renderAll);
@@ -3472,7 +3473,7 @@ void loop() {
         const bool full=surface!=&canvas || dirtyRegions==renderAll;
         const bool fullWidth=isNankaiGroup(selected);
         const bool detailsOverlay=receiverDetails || rawFrameOverlay;
-        const bool aquariumCoversBody=aquariumOnly && !settingsMode && !demo && !detailsOverlay;
+        const bool aquariumCoversBody=aquariumModeActive() && !settingsMode && !demo && !detailsOverlay;
         const bool restoreDetails=(dirtyRegions&renderDetails) && !detailsOverlay;
         const bool redrawStatus=full || (dirtyRegions&renderStatus);
         const bool redrawBody=!aquariumCoversBody && (full || restoreDetails || (dirtyRegions&renderBody));
@@ -3541,7 +3542,7 @@ void loop() {
     // must still reach the display even if neither redraw includes the header.
     const uint32_t afterDraw=millis();
     if (!screenBlank() && !settingsMode && !receiverDetails && !rawFrameOverlay &&
-        (!aquariumOnly || demo))
+        (!aquariumModeActive() || demo))
         drawHeadingMarquee(afterDraw,true);
     if (!screenBlank() && !settingsMode && afterDraw-lastClockCheck>=100) {
         lastClockCheck=afterDraw;
