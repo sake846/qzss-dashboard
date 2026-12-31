@@ -39,13 +39,16 @@ class LiveReports : public ReportList {
     // QZSS DCR application note v3, pp. 28–29. Times are from issue, not retransmission.
     static unsigned minutes(const Report &r,unsigned code) {
         using QzssDcr::getBits;
+        // Keep non-volcanic cancellation bulletins visible for at most three hours.
+        if (r.hazard != 8 && info(r) == 2) return 180;
         switch (r.hazard) {
         case 1: return 5;
         case 2: case 3: return 120;
         case 4: return info(r)==2?120:1440;
-        case 5: return info(r)==2 || getBits(r.frame,80,4)<=2?600:1440;
+        case 5: return getBits(r.frame,80,4)==2?180:getBits(r.frame,80,4)<=2?600:1440;
         case 6: return 600;
         case 9: return getBits(r.frame,69,2)==1?60:360;
+        case 8: return info(r)==2?180:1440;
         case 10: return clearWeather(r) || code==21 || code==22?180:1440;
         case 11: return info(r)==2 || code==1?180:1440;
         case 12: return 180;
