@@ -55,6 +55,7 @@ void renderWorker(void*) {
 }
 
 void renderAquariumFrame() {
+    prepareRenderFrame(aquarium);
     if (!renderTask) {
         renderBand(aquarium,0,FB_H);
         return;

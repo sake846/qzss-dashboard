@@ -7,6 +7,7 @@
 #include "gfx.h"
 
 // compose rows [y0,y1) of the frame into FB
+void prepareRenderFrame(const Sim& sim);
 void renderBand(const Sim& sim, int y0, int y1);
 
 #endif // PIXAQ_RENDERER_H

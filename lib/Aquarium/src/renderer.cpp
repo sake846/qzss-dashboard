@@ -1110,6 +1110,15 @@ static const float AIR_SCALE = 0.75f;          // 1 / 1.33
 static const float REFLECT_DEPTH = 16.0f;      // rows under the surface it still shows
 static const float REFLECT_SQUASH = 0.6f;      // the mirror is seen at a grazing angle
 
+// Fish order and band bounds are shared by both render cores for one frame.
+struct RenderItem {
+  int fishIndex = 0;
+  float ymin = 0, ymax = 0, offX = 0;
+  int margin = 0;
+};
+static RenderItem renderItems[N_FISH];
+static int renderItemCount = 0;
+
 // a fish is 2KB with its trail - too big to copy onto a render task's stack
 static Fish gSurfaceCopy[2];
 
@@ -1143,6 +1152,32 @@ static void toMirror(Fish& g, const Fish& f, float strength) {
   g.alphaMul = strength;
 }
 
+void prepareRenderFrame(const Sim& sim) {
+  renderItemCount = sim.n < N_FISH ? sim.n : N_FISH;
+  for (int i = 0; i < renderItemCount; ++i) renderItems[i].fishIndex = i;
+  for (int i = 1; i < renderItemCount; ++i) {
+    const int k = renderItems[i].fishIndex;
+    int j = i - 1;
+    while (j >= 0 && sim.fish[renderItems[j].fishIndex].sf > sim.fish[k].sf) {
+      renderItems[j + 1].fishIndex = renderItems[j].fishIndex;
+      --j;
+    }
+    renderItems[j + 1].fishIndex = k;
+  }
+
+  for (int i = 0; i < renderItemCount; ++i) {
+    RenderItem& item = renderItems[i];
+    const Fish& fish = sim.fish[item.fishIndex];
+    item.ymin = item.ymax = fish.bones[0].y;
+    for (int bone = 1; bone < BONES; ++bone) {
+      if (fish.bones[bone].y < item.ymin) item.ymin = fish.bones[bone].y;
+      if (fish.bones[bone].y > item.ymax) item.ymax = fish.bones[bone].y;
+    }
+    item.margin = fishMargin(fish.cfg);
+    item.offX = sim.sway * (0.55f + 0.45f * (fish.sf - 0.74f) / 0.54f);
+  }
+}
+
 void renderBand(const Sim& sim, int y0, int y1) {
   const int cid = xPortGetCoreID();
   clipBand(y0, y1);
@@ -1152,28 +1187,16 @@ void renderBand(const Sim& sim, int y0, int y1) {
   bubblesDraw(y0, y1);         // the air line, behind everything that swims
   tRestore[cid] += (uint32_t)(esp_timer_get_time() - _r0);
 
-  // far-to-near order
-  int order[N_FISH];
-  for (int i = 0; i < sim.n; i++) order[i] = i;
-  for (int i = 1; i < sim.n; i++) {
-    int k = order[i]; int j = i - 1;
-    while (j >= 0 && sim.fish[order[j]].sf > sim.fish[k].sf) { order[j + 1] = order[j]; j--; }
-    order[j + 1] = k;
-  }
-
-  for (int i = 0; i < sim.n; i++) {
-    const Fish& f = sim.fish[order[i]];
+  for (int i = 0; i < renderItemCount; ++i) {
+    const RenderItem& item = renderItems[i];
+    const Fish& f = sim.fish[item.fishIndex];
+    const float ymin = item.ymin, ymax = item.ymax;
+    const int m = item.margin;
     // cheap band cull from the spine, so a fish is only drawn twice when it
     // genuinely straddles the seam
-    float ymin = f.bones[0].y, ymax = ymin;
-    for (int b = 1; b < BONES; b++) {
-      if (f.bones[b].y < ymin) ymin = f.bones[b].y;
-      if (f.bones[b].y > ymax) ymax = f.bones[b].y;
-    }
-    int m = fishMargin(f.cfg);
     if (ymax + m < y0 || ymin - m >= y1) continue;
 
-    float offX = sim.sway * (0.55f + 0.45f * (f.sf - 0.74f) / 0.54f);
+    const float offX = item.offX;
     if (f.cfg->key == SP_CARD) { drawCard(*rigFor(f.cfg), f, offX); continue; }
     const Rig& rig = *rigFor(f.cfg);
     const int S = (int)SURFACE_Y;
