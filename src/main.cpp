@@ -104,7 +104,6 @@ void applyReceiverStats() {
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
 bool filterSettingsMode=false;
-uint8_t filterCategoryPage=0;
 constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8, renderMarker=16;
 constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails|renderMarker;
 uint8_t dirtyRegions=renderAll;
@@ -292,19 +291,18 @@ uint32_t reportHeadingColor(const Report &report) {
 constexpr uint32_t allDcrHazards=(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|
                                  (1u<<8)|(1u<<9)|(1u<<10)|(1u<<11)|(1u<<12)|(1u<<14);
 constexpr uint32_t allHazards=allDcrHazards|ReportList::dcxAllMask;
-struct FilterOption { uint8_t bit, category; const char *label; };
+struct FilterOption { uint8_t bit; const char *label; };
 constexpr FilterOption filterOptions[] = {
-    {1,0,"緊急地震速報"}, {2,0,"地震情報（震源）"}, {3,0,"地震情報（震度）"},
-    {4,0,"南海トラフ地震臨時情報"}, {5,0,"津波情報"}, {6,0,"北西太平洋津波情報"},
-    {8,1,"火山情報"}, {9,1,"降灰予報"}, {10,1,"気象情報"},
-    {11,1,"洪水情報"}, {12,1,"台風情報"}, {14,1,"海洋情報"},
-    {ReportList::dcxLAlertBit,2,"Lアラート"},
-    {ReportList::dcxJAlertFireBit,2,"Jアラート（消防庁）"},
-    {ReportList::dcxJAlertAgencyBit,2,"Jアラート（関係省庁）"},
-    {ReportList::dcxMunicipalBit,2,"自治体"},
-    {ReportList::dcxOtherBit,2,"その他"}
+    {1,"緊急地震速報"}, {2,"地震情報（震源）"}, {3,"地震情報（震度）"},
+    {4,"南海トラフ地震臨時情報"}, {5,"津波情報"}, {6,"北西太平洋津波情報"},
+    {8,"火山情報"}, {9,"降灰予報"}, {10,"気象情報"},
+    {11,"洪水情報"}, {12,"台風情報"}, {14,"海洋情報"},
+    {ReportList::dcxLAlertBit,"Lアラート"},
+    {ReportList::dcxJAlertFireBit,"Jアラート（消防庁）"},
+    {ReportList::dcxJAlertAgencyBit,"Jアラート（関係省庁）"},
+    {ReportList::dcxMunicipalBit,"自治体"},
+    {ReportList::dcxOtherBit,"その他"}
 };
-constexpr const char *filterCategoryLabels[]={"地震・津波","火山・気象・海洋","DCX"};
 Preferences preferences;
 uint32_t displayMask=allHazards;
 constexpr uint8_t soundVolumes[]={0,64,120,190};
@@ -1536,7 +1534,7 @@ void statusBar(uint32_t now) {
         lcd().fillRoundRect(930,8,116,48,10,buttonBg);
         centered(930,22,116,"デモ終了",ink,20);
         lcd().fillRoundRect(1050,8,112,48,10,buttonBg);
-        centered(1050,22,112,"種別設定",ink,18);
+        centered(1050,22,112,"種別設定",ink,20);
         lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
         centered(1168,22,96,"設定",ink,20);
         return;
@@ -1564,7 +1562,7 @@ void statusBar(uint32_t now) {
     drawBatteryStatus(true);
 
     lcd().fillRoundRect(1058,8,98,48,10,buttonBg);
-    centered(1058,22,98,"種別設定",ink,18);
+    centered(1058,22,98,"種別設定",ink,20);
     lcd().fillRoundRect(1168,8,96,48,10,buttonBg);
     centered(1168,22,96,"設定",ink,20);
 }
@@ -2876,13 +2874,14 @@ void drawReport() {
 }
 
 
-constexpr int settingsTopY=76,settingsBottomY=306,settingsCardHeight=220;
-constexpr int settingsButtonWidth=136,settingsButtonHeight=76;
-constexpr int settingsTopButtonY=124,settingsTopSecondY=212,settingsBottomButtonY=374;
-constexpr int settingsDoneX=560,settingsDoneY=548,settingsDoneWidth=160,settingsDoneHeight=72;
-constexpr int filterTabX=52,filterTabY=108,filterTabStep=296,filterTabWidth=280,filterTabHeight=52;
-constexpr int filterGridX=52,filterGridY=190,filterColumnStep=596,filterRowStep=92;
-constexpr int filterTileWidth=560,filterTileHeight=72,filterActionY=108,filterActionHeight=52;
+constexpr int settingsCardLeftX=32,settingsCardRightX=648,settingsCardWidth=600,settingsCardHeight=156;
+constexpr int settingsRowTopY=80,settingsRowMiddleY=256,settingsRowBottomY=432;
+constexpr int settingsTopButtonY=134,settingsMiddleButtonY=310,settingsBottomButtonY=486;
+constexpr int settingsButtonHeight=78,settingsPairLeftX=668,settingsPairRightX=958,settingsPairWidth=270;
+constexpr int settingsDoneX=560,settingsDoneY=604,settingsDoneWidth=160,settingsDoneHeight=64;
+constexpr int filterGridX=52,filterGridY=150,filterColumnStep=400,filterRowStep=66;
+constexpr int filterTileWidth=376,filterTileHeight=58,filterActionY=88,filterActionHeight=48;
+constexpr int filterDoneX=560,filterDoneY=606,filterDoneWidth=160,filterDoneHeight=64;
 
 void drawSettings() {
     auto section=[&](int x,int y,int width,int height,const char *title) {
@@ -2896,101 +2895,86 @@ void drawSettings() {
         lcd().drawRoundRect(x,y,width,height,12,active?green:rule);
         centered(x,y+(height-20)/2,width,text,textColor,20);
     };
-    label(42,26,"設定",ink,28);
-    settingButton(190,12,170,58,demo?"デモ終了":"デモ開始",demo);
+    label(42,26,filterSettingsMode?"種別設定":"設定",ink,28);
+    if (!filterSettingsMode)
+        settingButton(190,12,170,58,demo?"デモ終了":"デモ開始",demo);
     label(390,28,"変更は自動保存",muted,16);
 
     if (filterSettingsMode) {
-        section(32,settingsTopY,1216,420,"受信する情報");
-        unsigned categoryTotal=0,categoryEnabled=0;
-        for (const auto &option:filterOptions) if (option.category==filterCategoryPage) {
-            ++categoryTotal;
-            if (displayMask&(uint32_t{1}<<option.bit)) ++categoryEnabled;
-        }
-        for (unsigned category=0;category<std::size(filterCategoryLabels);++category) {
-            unsigned total=0,enabledCount=0;
-            for (const auto &option:filterOptions) if (option.category==category) {
-                ++total;
-                if (displayMask&(uint32_t{1}<<option.bit)) ++enabledCount;
-            }
-            char tab[48];
-            snprintf(tab,sizeof tab,"%s  %u/%u",filterCategoryLabels[category],enabledCount,total);
-            const int x=filterTabX+static_cast<int>(category)*filterTabStep;
-            settingButton(x,filterTabY,filterTabWidth,filterTabHeight,tab,
-                          category==filterCategoryPage);
-        }
+        section(32,76,1216,510,"受信する情報");
         char summary[48];
-        snprintf(summary,sizeof summary,"この分類: %u / %u 種がオン",categoryEnabled,categoryTotal);
-        label(filterGridX,162,summary,green,20);
-        settingButton(940,filterActionY,136,filterActionHeight,"全てオン");
-        settingButton(1088,filterActionY,144,filterActionHeight,"全てオフ");
+        snprintf(summary,sizeof summary,"受信対象  %u / %u 種",
+                 static_cast<unsigned>(__builtin_popcount(displayMask&allHazards)),
+                 static_cast<unsigned>(std::size(filterOptions)));
+        label(filterGridX,102,summary,green,20);
+        settingButton(980,filterActionY,120,filterActionHeight,"全てオン");
+        settingButton(1108,filterActionY,124,filterActionHeight,"全てオフ");
 
         unsigned visibleIndex=0;
-        for (const auto &option:filterOptions) if (option.category==filterCategoryPage) {
-            const unsigned column=visibleIndex%2,row=visibleIndex/2;
+        for (const auto &option:filterOptions) {
+            const unsigned column=visibleIndex/6,row=visibleIndex%6;
             const int x=filterGridX+static_cast<int>(column)*filterColumnStep;
             const int y=filterGridY+static_cast<int>(row)*filterRowStep;
             const bool enabled=displayMask&(uint32_t{1}<<option.bit);
             lcd().fillRoundRect(x,y,filterTileWidth,filterTileHeight,12,buttonBg);
             lcd().drawRoundRect(x,y,filterTileWidth,filterTileHeight,12,enabled?green:rule);
-            label(x+18,y+24,option.label,enabled?ink:muted,22);
-            const int switchX=x+464,switchY=y+18;
-            lcd().fillRoundRect(switchX,switchY,72,36,18,enabled?green:0x395267);
-            lcd().fillCircle(switchX+(enabled?52:20),switchY+18,14,enabled?bg:ink);
+            label(x+14,y+18,option.label,enabled?ink:muted,20);
+            const int switchX=x+304,switchY=y+12;
+            lcd().fillRoundRect(switchX,switchY,56,34,17,enabled?green:0x395267);
+            lcd().fillCircle(switchX+(enabled?40:16),switchY+17,13,enabled?bg:ink);
             ++visibleIndex;
         }
-        settingButton(settingsDoneX,settingsDoneY,settingsDoneWidth,settingsDoneHeight,"設定へ戻る");
+        settingButton(filterDoneX,filterDoneY,filterDoneWidth,filterDoneHeight,"閉じる");
         return;
     }
 
-    section(32,settingsTopY,384,settingsCardHeight,"通知音");
-    section(448,settingsTopY,384,settingsCardHeight,"警報音");
-    section(864,settingsTopY,384,settingsCardHeight,"表示・受信");
-    section(32,settingsBottomY,384,settingsCardHeight,"地図・GNSS");
-    section(448,settingsBottomY,384,settingsCardHeight,"画面");
-    section(864,settingsBottomY,384,settingsCardHeight,"自動切替・明るさ");
+    section(settingsCardLeftX,settingsRowTopY,settingsCardWidth,settingsCardHeight,"通知音");
+    section(settingsCardRightX,settingsRowTopY,settingsCardWidth,settingsCardHeight,"警報音");
+    section(settingsCardLeftX,settingsRowMiddleY,settingsCardWidth,settingsCardHeight,"地図・GNSS");
+    section(settingsCardRightX,settingsRowMiddleY,settingsCardWidth,settingsCardHeight,"表示設定");
+    section(settingsCardLeftX,settingsRowBottomY,settingsCardWidth,settingsCardHeight,"画面");
+    section(settingsCardRightX,settingsRowBottomY,settingsCardWidth,settingsCardHeight,"自動切替・明るさ");
 
     const bool enabledUpdate=updateSound!=UpdateSound::Off;
     const char *updateTarget=updateSound==UpdateSound::Off?"通知 オフ":
                              updateSound==UpdateSound::Local?"対象 現在地":"対象 全て";
-    settingButton(72,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(52,settingsTopButtonY,172,settingsButtonHeight,
                   updateTarget,enabledUpdate);
-    settingButton(240,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(246,settingsTopButtonY,172,settingsButtonHeight,
                   updateVolumeLabels[updateLevel-1]);
-    settingButton(156,settingsTopSecondY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(440,settingsTopButtonY,172,settingsButtonHeight,
                   "更新音 試聴",false,enabledUpdate);
 
-    settingButton(488,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(settingsPairLeftX,settingsTopButtonY,settingsPairWidth,settingsButtonHeight,
                   alarmLabels[alarmLevel],alarmLevel>0);
-    settingButton(656,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(settingsPairRightX,settingsTopButtonY,settingsPairWidth,settingsButtonHeight,
                   "警報音 試聴",false,alarmLevel>0);
 
-    settingButton(904,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(52,settingsMiddleButtonY,270,settingsButtonHeight,
+                  includeRemoteIslands?"離島 含む":"離島 除く",includeRemoteIslands);
+    settingButton(342,settingsMiddleButtonY,270,settingsButtonHeight,
+                  gnssPortLabels[static_cast<unsigned>(gnssPortMode)]);
+    settingButton(settingsPairLeftX,settingsMiddleButtonY,settingsPairWidth,settingsButtonHeight,
                   largeText?"文字 大きめ":"文字 標準",largeText);
-    char receiveSummary[40];
-    snprintf(receiveSummary,sizeof receiveSummary,"受信種別  %u/%u",
+    char receiveSummary[48];
+    snprintf(receiveSummary,sizeof receiveSummary,"受信対象 %u / %u 種",
              static_cast<unsigned>(__builtin_popcount(displayMask&allHazards)),
              static_cast<unsigned>(std::size(filterOptions)));
-    settingButton(904,settingsTopSecondY,304,settingsButtonHeight,receiveSummary,displayMask!=0);
-
-    settingButton(72,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
-                  includeRemoteIslands?"離島 含む":"離島 除く",includeRemoteIslands);
-    settingButton(240,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
-                  gnssPortLabels[static_cast<unsigned>(gnssPortMode)]);
+    centered(settingsPairRightX,settingsMiddleButtonY+26,settingsPairWidth,receiveSummary,muted,18);
 
     const bool manual=dimming==Dimming::Manual;
-    settingButton(488,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(52,settingsBottomButtonY,270,settingsButtonHeight,
                   manual?"調光 手動":"調光 時刻",manual);
-    settingButton(656,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(342,settingsBottomButtonY,270,settingsButtonHeight,
                   powerSaveLabels[static_cast<unsigned>(powerSave)],powerSave!=PowerSaveMode::Off);
 
     char timer[36]="切替 オフ";
     if (intervals[intervalIndex]) snprintf(timer,sizeof timer,"切替 %u秒",intervals[intervalIndex]);
-    settingButton(904,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
+    settingButton(settingsPairLeftX,settingsBottomButtonY,settingsPairWidth,settingsButtonHeight,
                   timer,intervals[intervalIndex]!=0);
     char brightness[32];
     snprintf(brightness,sizeof brightness,"明るさ %u%%",activeBrightness);
-    settingButton(1072,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,brightness);
+    settingButton(settingsPairRightX,settingsBottomButtonY,settingsPairWidth,settingsButtonHeight,brightness);
     settingButton(settingsDoneX,settingsDoneY,settingsDoneWidth,settingsDoneHeight,"設定を閉じる");
 }
 
@@ -3204,10 +3188,12 @@ void loop() {
             receiverDetails=false;
             markDirty(renderDetails);
         } else if (settingsMode) {
-            if (touch.y>=12 && touch.y<70 && touch.x>=190 && touch.x<360) {
+            if (!filterSettingsMode && touch.y>=12 && touch.y<70 &&
+                touch.x>=190 && touch.x<360) {
                 if (!demo) {
                     if (pageCountSource==&demoReports) pageCountsDirty=true;
                     demoReports.load();
+                    demoReports.setDisplayMask(displayMask);
                 }
                 refreshLive(false);
                 demo=!demo;
@@ -3215,54 +3201,53 @@ void loop() {
                 filterSettingsMode=false;
                 selectReport(0);
             } else if (filterSettingsMode) {
-                if (touch.y>=filterTabY && touch.y<filterTabY+filterTabHeight &&
-                    touch.x>=filterTabX && touch.x<filterTabX+filterTabStep*3) {
-                    filterCategoryPage=static_cast<uint8_t>((touch.x-filterTabX)/filterTabStep);
-                } else if (touch.y>=filterActionY && touch.y<filterActionY+filterActionHeight &&
-                           touch.x>=940 && touch.x<1076) {
-                    for (const auto &option:filterOptions) if (option.category==filterCategoryPage)
-                        displayMask|=uint32_t{1}<<option.bit;
+                if (touch.y>=filterActionY && touch.y<filterActionY+filterActionHeight &&
+                    touch.x>=980 && touch.x<1100) {
+                    displayMask|=allHazards;
                     saveFilter();
                 } else if (touch.y>=filterActionY && touch.y<filterActionY+filterActionHeight &&
-                           touch.x>=1088 && touch.x<1232) {
-                    for (const auto &option:filterOptions) if (option.category==filterCategoryPage)
-                        displayMask&=~(uint32_t{1}<<option.bit);
+                           touch.x>=1108 && touch.x<1232) {
+                    displayMask&=~allHazards;
                     saveFilter();
-                } else if (touch.y>=filterGridY && touch.y<filterGridY+filterRowStep*3 &&
-                           touch.x>=filterGridX && touch.x<filterGridX+filterColumnStep*2) {
+                } else if (touch.y>=filterGridY && touch.y<filterGridY+filterRowStep*6 &&
+                           touch.x>=filterGridX && touch.x<filterGridX+filterColumnStep*3) {
                     const int column=(touch.x-filterGridX)/filterColumnStep;
                     const int row=(touch.y-filterGridY)/filterRowStep;
                     const int cellX=filterGridX+column*filterColumnStep;
                     const int cellY=filterGridY+row*filterRowStep;
-                    unsigned index=0;
-                    for (const auto &option:filterOptions) if (option.category==filterCategoryPage) {
-                        const unsigned optionColumn=index%2,optionRow=index/2;
-                        if (column==static_cast<int>(optionColumn) && row==static_cast<int>(optionRow) &&
-                            touch.x<cellX+filterTileWidth && touch.y<cellY+filterTileHeight) {
-                            displayMask^=uint32_t{1}<<option.bit;
-                            saveFilter();
-                            break;
-                        }
-                        ++index;
+                    const unsigned index=static_cast<unsigned>(column*6+row);
+                    if (column<3 && row<6 && index<std::size(filterOptions) &&
+                        touch.x<cellX+filterTileWidth && touch.y<cellY+filterTileHeight) {
+                        displayMask^=uint32_t{1}<<filterOptions[index].bit;
+                        saveFilter();
                     }
-                } else if (touch.y>=settingsDoneY && touch.y<settingsDoneY+settingsDoneHeight &&
-                           touch.x>=settingsDoneX && touch.x<settingsDoneX+settingsDoneWidth) {
+                } else if (touch.y>=filterDoneY && touch.y<filterDoneY+filterDoneHeight &&
+                           touch.x>=filterDoneX && touch.x<filterDoneX+filterDoneWidth) {
                     filterSettingsMode=false;
+                    settingsMode=false;
+                    if (demo) {
+                        if (pageCountSource==&demoReports) pageCountsDirty=true;
+                        demoReports.load();
+                        demoReports.setDisplayMask(displayMask);
+                        selectReport(0);
+                    } else {
+                        refreshLive(false);
+                    }
                 }
             } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
-                       touch.x>=72 && touch.x<208) {
+                       touch.x>=52 && touch.x<224) {
                 const auto mode=(static_cast<unsigned>(updateSound)+1)%std::size(updateLabels);
                 updateSound=static_cast<UpdateSound>(mode);
                 preferences.putUChar("updateSound",mode);
             } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
-                       touch.x>=240 && touch.x<376) {
+                       touch.x>=246 && touch.x<418) {
                 updateLevel=updateLevel%std::size(updateVolumeLabels)+1;
                 preferences.putUChar("updateLevel",updateLevel);
-            } else if (touch.y>=settingsTopSecondY && touch.y<settingsTopSecondY+settingsButtonHeight &&
-                       touch.x>=156 && touch.x<292) {
+            } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
+                       touch.x>=440 && touch.x<612) {
                 if (updateSound!=UpdateSound::Off) playUpdateSound();
             } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
-                       touch.x>=488 && touch.x<624) {
+                       touch.x>=settingsPairLeftX && touch.x<settingsPairLeftX+settingsPairWidth) {
                 alarmLevel=(alarmLevel+1)%std::size(soundVolumes);
                 preferences.putUChar("alarm",alarmLevel);
                 if (playingSound==PlayingSound::Alarm) {
@@ -3271,44 +3256,40 @@ void loop() {
                     M5.Speaker.stop(0);
                 }
             } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
-                       touch.x>=656 && touch.x<792) {
+                       touch.x>=settingsPairRightX && touch.x<settingsPairRightX+settingsPairWidth) {
                 startAlarm();
-            } else if (touch.y>=settingsTopButtonY && touch.y<settingsTopButtonY+settingsButtonHeight &&
-                       touch.x>=904 && touch.x<1040) {
+            } else if (touch.y>=settingsMiddleButtonY && touch.y<settingsMiddleButtonY+settingsButtonHeight &&
+                       touch.x>=52 && touch.x<322) {
+                includeRemoteIslands=!includeRemoteIslands;
+                preferences.putBool("mapIslands",includeRemoteIslands);
+                mapFrameDirty=true;
+            } else if (touch.y>=settingsMiddleButtonY && touch.y<settingsMiddleButtonY+settingsButtonHeight &&
+                       touch.x>=342 && touch.x<612) {
+                gnssPortMode=static_cast<GnssPortMode>((static_cast<unsigned>(gnssPortMode)+1)%std::size(gnssPortLabels));
+                preferences.putUChar("gnssPort",static_cast<uint8_t>(gnssPortMode));
+                applyGnssPortMode();
+            } else if (touch.y>=settingsMiddleButtonY && touch.y<settingsMiddleButtonY+settingsButtonHeight &&
+                       touch.x>=settingsPairLeftX && touch.x<settingsPairLeftX+settingsPairWidth) {
                 largeText=!largeText;
                 preferences.putBool("largeText",largeText);
                 pageCounts.clear();
                 pageCountSource=nullptr;
                 pageCountsDirty=true;
                 selectReport(selected);
-            } else if (touch.y>=settingsTopSecondY && touch.y<settingsTopSecondY+settingsButtonHeight &&
-                       touch.x>=904 && touch.x<1208) {
-                filterSettingsMode=true;
-                filterCategoryPage=0;
             } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=72 && touch.x<208) {
-                includeRemoteIslands=!includeRemoteIslands;
-                preferences.putBool("mapIslands",includeRemoteIslands);
-                mapFrameDirty=true;
-            } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=240 && touch.x<376) {
-                gnssPortMode=static_cast<GnssPortMode>((static_cast<unsigned>(gnssPortMode)+1)%std::size(gnssPortLabels));
-                preferences.putUChar("gnssPort",static_cast<uint8_t>(gnssPortMode));
-                applyGnssPortMode();
-            } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=488 && touch.x<624) {
+                       touch.x>=52 && touch.x<322) {
                 setDimming(dimming==Dimming::Manual?Dimming::Clock:Dimming::Manual);
             } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=656 && touch.x<792) {
+                       touch.x>=342 && touch.x<612) {
                 powerSave=static_cast<PowerSaveMode>((static_cast<unsigned>(powerSave)+1)%std::size(powerSaveLabels));
                 preferences.putUChar("powerSave",static_cast<uint8_t>(powerSave));
                 wakeDisplay(millis());
             } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=904 && touch.x<1040) {
+                       touch.x>=settingsPairLeftX && touch.x<settingsPairLeftX+settingsPairWidth) {
                 intervalIndex=(intervalIndex+1)%std::size(intervals);
                 preferences.putUChar("rotation",intervalIndex);
             } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
-                       touch.x>=1072 && touch.x<1208) {
+                       touch.x>=settingsPairRightX && touch.x<settingsPairRightX+settingsPairWidth) {
                 manualBrightness=(activeBrightness/20%5+1)*20;
                 preferences.putUChar("brightness",manualBrightness);
                 setDimming(Dimming::Manual);
@@ -3330,7 +3311,6 @@ void loop() {
         } else if (touch.y<62 && touch.x>=1050 && touch.x<1162) {
             settingsMode=true;
             filterSettingsMode=true;
-            filterCategoryPage=0;
             markDirty();
         } else if (touch.y<62 && touch.x>=1162) {
             settingsMode=true;
