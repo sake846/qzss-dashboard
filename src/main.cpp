@@ -3460,9 +3460,19 @@ void loop() {
     if (gnssModule==GnssModule::At6668 && (!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
     const bool aquariumIdle=!batteryDischarging && !settingsMode && !demo &&
         !receiverDetails && !rawFrameOverlay && (aquariumOnly || view().groupCount()==0);
+    constexpr uint32_t aquariumBackgroundInterval=10u*60u*1000u;
+    static uint32_t aquariumBackgroundSince=0;
+    if (!aquariumIdle || screenBlank()) aquariumBackgroundSince=0;
+    else if (!aquariumBackgroundSince) aquariumBackgroundSince=now;
+    else if (now-aquariumBackgroundSince>=aquariumBackgroundInterval) {
+        if (cycleAquariumBackground()) markDirty(renderAll);
+        aquariumBackgroundSince=now;
+    }
     static bool aquariumWasIdle=false;
-    if (aquariumWasIdle && !aquariumIdle) markDirty(renderAll);
-    if (!aquariumWasIdle && aquariumIdle) invalidateAquariumDisplay();
+    if (aquariumWasIdle!=aquariumIdle) {
+        markDirty(renderAll);
+        invalidateAquariumDisplay();
+    }
     aquariumWasIdle=aquariumIdle;
     auto pushRegion=[](int x,int y,int width,int height) {
         M5.Display.setClipRect(x,y,width,height);

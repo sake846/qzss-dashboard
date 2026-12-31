@@ -35,6 +35,7 @@ uint32_t previousFrameUs = 0;
 bool initializationAttempted = false;
 bool initialized = false;
 bool firstDisplayFrame = true;
+unsigned currentBackground = 0;
 uint8_t previousDirtyTiles[DIRTY_TILE_COUNT] = {};
 TaskHandle_t renderTask = nullptr;
 TaskHandle_t renderCaller = nullptr;
@@ -63,6 +64,31 @@ void renderAquariumFrame() {
     ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
 }
 
+bool loadAquariumBackground(unsigned pick) {
+    backdrop.fillScreen(TFT_BLACK);
+    if (!backdrop.drawJpg(BG_IMAGES[pick].data, BG_IMAGES[pick].len, 0, 0)) return false;
+    backdrop.readRect(0, 0, FB_W, FB_H, reinterpret_cast<lgfx::rgb565_t*>(BGBUF));
+    for (int y = 0; y < FB_H; ++y) {
+        uint16_t* row = BGBUF + static_cast<size_t>(y) * FB_W;
+        uint16_t sourceRow[backgroundImageWidth];
+        std::copy_n(row, backgroundImageWidth, sourceRow);
+        for (int x = 0; x < FB_W; ++x) {
+            const float sourceX = static_cast<float>(x) * (backgroundImageWidth - 1) / (FB_W - 1);
+            const int x0 = static_cast<int>(sourceX);
+            const int x1 = std::min(x0 + 1, backgroundImageWidth - 1);
+            const int blend = static_cast<int>((sourceX - x0) * 256.0f);
+            const uint16_t left = sourceRow[x0];
+            const uint16_t right = sourceRow[x1];
+            const int red = ((((left >> 11) & 0x1F) * (256 - blend)) + (((right >> 11) & 0x1F) * blend) + 128) >> 8;
+            const int green = ((((left >> 5) & 0x3F) * (256 - blend)) + (((right >> 5) & 0x3F) * blend) + 128) >> 8;
+            const int blue = (((left & 0x1F) * (256 - blend)) + ((right & 0x1F) * blend) + 128) >> 8;
+            row[x] = static_cast<uint16_t>((red << 11) | (green << 5) | blue);
+        }
+    }
+    currentBackground = pick;
+    return true;
+}
+
 bool initializeAquarium() {
     if (initialized) return true;
     if (initializationAttempted) return false;
@@ -83,27 +109,8 @@ bool initializeAquarium() {
     backdrop.setPsram(true);
     backdrop.setColorDepth(16);
     if (!backdrop.createSprite(FB_W, FB_H)) return false;
-    backdrop.fillScreen(TFT_BLACK);
     const unsigned pick = esp_random() % N_BG_IMAGES;
-    if (!backdrop.drawJpg(BG_IMAGES[pick].data, BG_IMAGES[pick].len, 0, 0)) return false;
-    backdrop.readRect(0, 0, FB_W, FB_H, reinterpret_cast<lgfx::rgb565_t*>(BGBUF));
-    for (int y = 0; y < FB_H; ++y) {
-        uint16_t* row = BGBUF + static_cast<size_t>(y) * FB_W;
-        uint16_t sourceRow[backgroundImageWidth];
-        std::copy_n(row, backgroundImageWidth, sourceRow);
-        for (int x = 0; x < FB_W; ++x) {
-            const float sourceX = static_cast<float>(x) * (backgroundImageWidth - 1) / (FB_W - 1);
-            const int x0 = static_cast<int>(sourceX);
-            const int x1 = std::min(x0 + 1, backgroundImageWidth - 1);
-            const int blend = static_cast<int>((sourceX - x0) * 256.0f);
-            const uint16_t left = sourceRow[x0];
-            const uint16_t right = sourceRow[x1];
-            const int red = ((((left >> 11) & 0x1F) * (256 - blend)) + (((right >> 11) & 0x1F) * blend) + 128) >> 8;
-            const int green = ((((left >> 5) & 0x3F) * (256 - blend)) + (((right >> 5) & 0x3F) * blend) + 128) >> 8;
-            const int blue = (((left & 0x1F) * (256 - blend)) + ((right & 0x1F) * blend) + 128) >> 8;
-            row[x] = static_cast<uint16_t>((red << 11) | (green << 5) | blue);
-        }
-    }
+    if (!loadAquariumBackground(pick)) return false;
 
     fastMathInit();
     lightInit();
@@ -276,4 +283,14 @@ bool drawAquariumIdle() {
 void invalidateAquariumDisplay() {
     firstDisplayFrame = true;
     std::memset(previousDirtyTiles, 0, sizeof(previousDirtyTiles));
+}
+
+bool cycleAquariumBackground() {
+    if (!initialized || N_BG_IMAGES < 2) return false;
+    const unsigned candidate = esp_random() % (N_BG_IMAGES - 1);
+    const unsigned next = candidate >= currentBackground ? candidate + 1 : candidate;
+    if (!loadAquariumBackground(next)) return false;
+    lightPrepBackdrop();
+    invalidateAquariumDisplay();
+    return true;
 }
