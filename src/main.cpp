@@ -164,6 +164,25 @@ const ReportList *pageCountSource=nullptr;
 bool pageCountsDirty=true;
 struct CachedPageCount { uint64_t key,signature; unsigned pages; };
 std::vector<CachedPageCount> pageCounts;
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+enum class ProfileStage : uint8_t { Layout, Map };
+struct ProfileWindow { uint32_t since=0,maxUs=0,count=0; uint64_t totalUs=0; };
+void recordProfile(ProfileStage stage,uint32_t elapsedUs) {
+    static ProfileWindow windows[2];
+    auto &window=windows[static_cast<unsigned>(stage)];
+    const uint32_t now=millis();
+    if (!window.since) window.since=now;
+    window.totalUs+=elapsedUs;
+    window.maxUs=std::max(window.maxUs,elapsedUs);
+    ++window.count;
+    if (now-window.since<5000) return;
+    Serial.printf("[perf] %s n=%lu avg=%.2fms max=%.2fms\n",
+        stage==ProfileStage::Layout?"layout":"map",
+        static_cast<unsigned long>(window.count),
+        window.totalUs/(1000.0*window.count),window.maxUs/1000.0);
+    window={};
+}
+#endif
 constexpr uint32_t buttonBg=0x204159, rule=0x29475c;
 constexpr int rows = 14;
 constexpr uint32_t bg = 0x091622, panel = 0x112739, ink = 0xf2f6fc;
@@ -1108,6 +1127,9 @@ bool isNankaiGroup(unsigned index) {
 }
 
 unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &layout) {
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+    const uint32_t profileStarted=micros();
+#endif
     auto &lines=layout.lines;
     auto &sections=layout.sections;
     auto &warnings=layout.warnings;
@@ -1116,7 +1138,12 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
     sections.clear();
     warnings.clear();
     issue.clear();
-    if (members.empty()) return 0;
+    if (members.empty()) {
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+        recordProfile(ProfileStage::Layout,micros()-profileStarted);
+#endif
+        return 0;
+    }
     const bool fullWidth=std::all_of(members.begin(),members.end(),[](const auto *r) {
         return !r->dcx && r->hazard==4;
     });
@@ -1180,6 +1207,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
         bool unchangedLine=false;
         const auto headingColor=reportHeadingColor(report);
         std::string line;
+        int lineWidthUsed=0;
         auto flush=[&]() {
             auto color=title?headingColor:0u;
             if (!report.dcx && report.hazard==11 && !useTrainingColors(report) && headingColor!=clearGreen) {
@@ -1209,6 +1237,7 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
                 paragraphStart=false;
             }
             line.clear();
+            lineWidthUsed=0;
         };
         while (!body.empty()) {
             if (atLineStart) {
@@ -1368,19 +1397,29 @@ unsigned layoutReport(const std::vector<const Report *> &members,ReportLayout &l
             body.remove_prefix(n);
             if (glyph=="\n") { flush(); title=false; atLineStart=true; wrappedLine=false; continue; }
             if (n>3 || (line.empty() && glyph==" ")) continue;
+            char glyphText[4]{};
+            std::memcpy(glyphText,glyph.data(),n);
+            const int glyphWidth=lcd().textWidth(glyphText);
             line.append(glyph);
+            lineWidthUsed+=glyphWidth;
             const int lineWidth=region && !fullWidth?482:maxLineWidth;
-            if (lcd().textWidth(line.c_str())>lineWidth) {
+            if (lineWidthUsed>lineWidth) {
                 line.resize(line.size()-n);
+                lineWidthUsed-=glyphWidth;
                 flush();
                 wrappedLine=true;
                 line.append(glyph);
+                lineWidthUsed=glyphWidth;
             }
         }
         flush();
     }
     if (lines.empty()) lines.push_back({"",false});
-    return unsigned((lines.size()+rowsPerPage-1)/rowsPerPage);
+    const unsigned pageCount=unsigned((lines.size()+rowsPerPage-1)/rowsPerPage);
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+    recordProfile(ProfileStage::Layout,micros()-profileStarted);
+#endif
+    return pageCount;
 }
 
 void selectReport(unsigned index) {
@@ -1395,15 +1434,17 @@ void selectReport(unsigned index) {
         for (unsigned i=0;i<count;++i)
             members.push_back(&reports.groupMember(group,i));
     };
-    std::vector<const Report *> members;
+    static std::vector<const Report *> members;
     membersOf(selected,members);
     const unsigned selectedPages=layoutReport(members,selectedLayout);
     if (pageCountSource!=&reports || pageCountsDirty) {
         if (pageCountSource!=&reports) pageCounts.clear();
-        auto previous=std::move(pageCounts);
+        static std::vector<CachedPageCount> previous;
+        previous.clear();
+        previous.swap(pageCounts);
         pageCounts.clear();
         reportPageOffsets.assign(1,0);
-        ReportLayout scratch;
+        static ReportLayout scratch;
         const auto groupCount=reports.groupCount();
         for (unsigned i=0;i<groupCount;++i) {
             membersOf(i,members);
@@ -1849,7 +1890,8 @@ void fitReportTargets(const MapOverlay *regionalMap) {
         if (lon>east) { east=lon; changed=true; }
     };
     uint64_t areas=regionalMap?regionalMap->prefectures:0;
-    std::vector<const JmaAreas::Area *> details;
+    static std::vector<const JmaAreas::Area *> details;
+    details.clear();
     if (regionalMap) details=regionalMap->details;
     const unsigned members=regionalMap?0:view().groupSize(selected);
     for (unsigned i=0;i<members;++i) {
@@ -1956,8 +1998,8 @@ struct LandPoint { int x,y; };
 // Fill polygon interiors using even-odd crossings, clipping to the map panel.
 template<class Ring,class Point>
 void fillLandRings(const Ring &rings,const Point &points,int offsetX,int offsetY) {
-    std::vector<LandPoint> projected;
-    std::vector<int> crossings;
+    static std::vector<LandPoint> projected;
+    static std::vector<int> crossings;
     for (const auto &ring:rings) {
         if (ring.count<3) continue;
         projected.clear();
@@ -2303,10 +2345,13 @@ void drawJapanMap() {
     auto mapColor565=[](uint32_t color) {
         return static_cast<uint16_t>((((color>>19)&0x1f)<<11)|(((color>>10)&0x3f)<<5)|((color>>3)&0x1f));
     };
-    std::vector<std::pair<uint16_t,uint32_t>> marineFillStrokes,landFillStrokes;
+    static std::vector<std::pair<uint16_t,uint32_t>> marineFillStrokes,landFillStrokes;
+    marineFillStrokes.clear();
+    landFillStrokes.clear();
     struct TargetPin { int x=0,y=0,width=0; uint32_t color=0; };
     const bool dcx=!category && view().count && view().groupMember(selected,0).dcx;
-    std::vector<TargetPin> detailPins;
+    static std::vector<TargetPin> detailPins;
+    detailPins.clear();
     if (combined.prefectures || !combined.details.empty() || !combined.ellipses.empty()) {
         static MapShade shade;
         auto paint=[&](uint32_t base,uint32_t stroke,TargetPin *pin=nullptr) {
@@ -2571,6 +2616,9 @@ void drawCurrentLocation() {
 }
 
 void drawMapPanel() {
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+    const uint32_t profileStarted=micros();
+#endif
     if (mapFrameAvailable) {
         if (!mapFrameReady || mapFrameDirty) {
             auto *destination=surface;
@@ -2594,6 +2642,9 @@ void drawMapPanel() {
     mapFrameReady=true;
     mapFrameDirty=false;
     rememberMapPosition();
+#if defined(QZSS_ENABLE_DASHBOARD_PROFILE)
+    recordProfile(ProfileStage::Map,micros()-profileStarted);
+#endif
 }
 
 struct MarkerRegion { int x,y,w,h; };

@@ -27,10 +27,13 @@ constexpr int backgroundImageWidth = 320;
 constexpr int tankTop = 66;
 constexpr int cropTop = 11;
 constexpr int sourceRows = displayHeight / scale;
+struct BackgroundSample { uint16_t left=0,right=0; uint8_t blend=0; };
 
 Sim aquarium;
 M5Canvas backdrop(&M5.Display);
 uint16_t* scaledFrame = nullptr;
+BackgroundSample backgroundSamples[FB_W]{};
+bool backgroundSamplesReady = false;
 uint32_t previousFrameUs = 0;
 bool initializationAttempted = false;
 bool initialized = false;
@@ -65,6 +68,15 @@ void renderAquariumFrame() {
 }
 
 bool loadAquariumBackground(unsigned pick) {
+    if (!backgroundSamplesReady) {
+        for (int x=0;x<FB_W;++x) {
+            const uint32_t source=(static_cast<uint32_t>(x)*(backgroundImageWidth-1)*256u)/(FB_W-1);
+            backgroundSamples[x]={static_cast<uint16_t>(source>>8),
+                static_cast<uint16_t>(std::min<int>((source>>8)+1,backgroundImageWidth-1)),
+                static_cast<uint8_t>(source&0xff)};
+        }
+        backgroundSamplesReady=true;
+    }
     backdrop.fillScreen(TFT_BLACK);
     if (!backdrop.drawJpg(BG_IMAGES[pick].data, BG_IMAGES[pick].len, 0, 0)) return false;
     backdrop.readRect(0, 0, FB_W, FB_H, reinterpret_cast<lgfx::rgb565_t*>(BGBUF));
@@ -73,12 +85,10 @@ bool loadAquariumBackground(unsigned pick) {
         uint16_t sourceRow[backgroundImageWidth];
         std::copy_n(row, backgroundImageWidth, sourceRow);
         for (int x = 0; x < FB_W; ++x) {
-            const float sourceX = static_cast<float>(x) * (backgroundImageWidth - 1) / (FB_W - 1);
-            const int x0 = static_cast<int>(sourceX);
-            const int x1 = std::min(x0 + 1, backgroundImageWidth - 1);
-            const int blend = static_cast<int>((sourceX - x0) * 256.0f);
-            const uint16_t left = sourceRow[x0];
-            const uint16_t right = sourceRow[x1];
+            const auto sample=backgroundSamples[x];
+            const int blend=sample.blend;
+            const uint16_t left = sourceRow[sample.left];
+            const uint16_t right = sourceRow[sample.right];
             const int red = ((((left >> 11) & 0x1F) * (256 - blend)) + (((right >> 11) & 0x1F) * blend) + 128) >> 8;
             const int green = ((((left >> 5) & 0x3F) * (256 - blend)) + (((right >> 5) & 0x3F) * blend) + 128) >> 8;
             const int blue = (((left & 0x1F) * (256 - blend)) + ((right & 0x1F) * blend) + 128) >> 8;
