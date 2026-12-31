@@ -3201,11 +3201,18 @@ void loop() {
     }
     const bool dashboard=!settingsMode && !wakeTouch && !rawFrameOverlay;
     const bool fullWidthBody=isNankaiGroup(selected);
+    const bool aquariumPanelVisible=!screenBlank() && !batteryDischarging && !settingsMode && !demo &&
+        !receiverDetails && !rawFrameOverlay && (aquariumOnly || view().groupCount()==0);
     const bool swipeArea=dashboard && !receiverDetails && !rawFrameOverlay &&
         touch.base_x>=16 && touch.base_x<(fullWidthBody?1264:550) &&
         touch.base_y>=66 && touch.base_y<704;
     const uint32_t touchNow=millis();
-    if (touch.wasPressed() && swipeArea) {
+    if (aquariumPanelVisible && touch.wasPressed() && touch.y>=66 && touch.y<720) {
+        tapSoundPending=true;
+        tapActionPendingRelease=true;
+        cycleAquariumBackground();
+    }
+    if (touch.wasPressed() && swipeArea && !aquariumPanelVisible) {
         rawPressStarted=touchNow;
         rawPressTracking=true;
     }
@@ -3219,7 +3226,7 @@ void loop() {
         }
     }
     if (dashboard && touch.isPressed()) lastTurn=millis();
-    if (dashboard && !receiverDetails && !fullWidthBody && touch.wasPressed() &&
+    if (dashboard && !receiverDetails && !fullWidthBody && !aquariumPanelVisible && touch.wasPressed() &&
         touch.y>=74 && touch.y<696 && touch.x>=572 && touch.x<1256) {
         tapSoundPending=true;
         toggleMapZoom(touch.x,touch.y);

@@ -230,7 +230,7 @@ bool drawAquariumIdle() {
         std::memset(previousDirtyTiles, 0, sizeof(previousDirtyTiles));
     }
     const uint32_t elapsedUs = now - previousFrameUs;
-    if (elapsedUs < frameIntervalUs) return false;
+    if (elapsedUs < frameIntervalUs && !firstDisplayFrame) return false;
     previousFrameUs = now;
 
     const uint32_t simStarted=micros();
