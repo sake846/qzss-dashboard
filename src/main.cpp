@@ -913,16 +913,60 @@ void clockByte(char c) {
     lastFix=millis();
 }
 
+const lgfx::IFont *primaryLabelFont(int size) {
+    if (size==32) return &fonts::lgfxJapanGothic_32;
+    if (size==20) return &fonts::lgfxJapanGothicP_20;
+    return &fonts::lgfxJapanGothic_24;
+}
+
+bool hasUnsupportedGlyph(const char *s,const lgfx::IFont &font) {
+    if (!s) return false;
+    lgfx::FontMetrics metrics{};
+    font.getDefaultMetric(&metrics);
+    const auto *cursor=reinterpret_cast<const uint8_t *>(s);
+    while (*cursor) {
+        uint32_t codepoint=*cursor++;
+        if (codepoint>=0xC0 && codepoint<0xE0 && cursor[0]) {
+            codepoint=((codepoint&0x1F)<<6)|(*cursor++&0x3F);
+        } else if (codepoint>=0xE0 && codepoint<0xF0 && cursor[0] && cursor[1]) {
+            codepoint=((codepoint&0x0F)<<12)|((*cursor&0x3F)<<6)|(cursor[1]&0x3F);
+            cursor+=2;
+        } else if (codepoint>=0xF0 && codepoint<0xF8 && cursor[0] && cursor[1] && cursor[2]) {
+            codepoint=((codepoint&0x07)<<18)|((*cursor&0x3F)<<12)|((cursor[1]&0x3F)<<6)|(cursor[2]&0x3F);
+            cursor+=3;
+        }
+        if (codepoint>=0x20 && codepoint<=0xFFFF &&
+            !font.updateFontMetric(&metrics,static_cast<uint16_t>(codepoint))) return true;
+    }
+    return false;
+}
+
+void setLabelFont(const char *s,int size) {
+    const auto *primary=primaryLabelFont(size);
+    // The bundled IPA fonts use a compact character map. If any character is
+    // missing, use M5GFX's wider Japanese font for the complete label.
+    if (hasUnsupportedGlyph(s,*primary)) {
+        lcd().setFont(&fonts::efontJA_24);
+        lcd().setTextSize(size/24.0f);
+    } else {
+        lcd().setTextSize(1.0f);
+        lcd().setFont(primary);
+    }
+}
+
 void label(int x, int y, const char *s, uint32_t color=ink, int size=24) {
-    lcd().setFont(size==32 ? &fonts::lgfxJapanGothic_32 : size==20 ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothic_24);
+    setLabelFont(s,size);
     lcd().setTextColor(color);
     lcd().drawString(s,x,y);
     if (color==bg) lcd().drawString(s,x+1,y);
+    lcd().setTextSize(1.0f);
 }
 
 void centered(int x,int y,int w,const char *text,uint32_t color,int size=24) {
-    lcd().setFont(size==32 ? &fonts::lgfxJapanGothic_32 : size==20 ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothic_24);
-    label(x+(w-lcd().textWidth(text))/2,y,text,color,size);
+    setLabelFont(text,size);
+    const int textWidth=lcd().textWidth(text);
+    lcd().setTextSize(1.0f);
+    label(x+(w-textWidth)/2,y,text,color,size);
 }
 
 bool isNankaiGroup(unsigned index);
