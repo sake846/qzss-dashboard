@@ -2,7 +2,7 @@
 #define PIXAQ_SIM_H
 // ---------------------------------------------------------------------------
 // sim.h — fish behaviour, spine chain, depth (toward/away) events.
-// Direct port of the browser build; the 320x200 coordinate space is unchanged.
+// Direct port of the browser build, with a wider horizontal aquarium view.
 // ---------------------------------------------------------------------------
 #include <Arduino.h>
 #include "rig.h"
@@ -19,11 +19,13 @@ namespace VIEW {
     return SWIM_TOP + (v - 26.0f) * ((SWIM_BOT - SWIM_TOP) / 94.0f);
   }
 
-  static const float x0 = 14, x1 = 306;          // swim bounds x
+  static constexpr float x0 = 6, x1 = 420;           // swim bounds span nearly the full display
+  static constexpr float fishMinX = x0 + 6.0f;
+  static constexpr float fishMaxX = x1 - 6.0f;
   static const float y0 = ymap(26), y1 = ymap(120);
   static const float horizonY = ymap(18);
   static const float floorY   = ymap(134);
-  static const int   W = 320, H = 240;
+  static const int   W = 426, H = 240;
 }
 
 struct DepthEv {

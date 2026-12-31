@@ -19,7 +19,7 @@ static void makeFish(Fish& f, const SpeciesCfg* cfg, bool school, int sid,
   f.home = cfg;
   // spawn on the shoal it belongs to, or in the water this species uses, so
   // the tank never opens with every fish in one corner
-  f.x = school ? sx + rnd(-30, 30) : rnd(22, 298);
+  f.x = school ? sx + rnd(-30, 30) : rnd(VIEW::fishMinX, VIEW::fishMaxX);
   f.y = school ? sy + rnd(-16, 16) : rnd(cfg->yLo, cfg->yHi);
   f.x = clampf(f.x, VIEW::x0 + 4, VIEW::x1 - 4);
   f.y = clampf(f.y, cfg->yLo, cfg->yHi);
@@ -56,7 +56,7 @@ static void makeFish(Fish& f, const SpeciesCfg* cfg, bool school, int sid,
   f.speed = cfg->baseSpeed;
   f.prevHeading = f.heading;
   f.turnRate = 0;
-  f.tx = rnd(30, 290);
+  f.tx = rnd(VIEW::fishMinX, VIEW::fishMaxX);
   f.ty = rnd(VIEW::ymap(30), VIEW::ymap(110));
   f.retarget = rnd(2, 6);
   f.beat = rnd(0, 10);
@@ -197,7 +197,7 @@ void makeSim(Sim& sim) {
 #endif
   sim.ebiDay = used(FC_EBI);
 
-  sim.tgcX = sim.tgcTx = rnd(80, 240);
+  sim.tgcX = sim.tgcTx = rnd(VIEW::x0 + VIEW::W * 0.18f, VIEW::x1 - VIEW::W * 0.18f);
   sim.tgcY = sim.tgcTy = rnd(TRANSLUCENT.yLo + 14, TRANSLUCENT.yHi - 14);
   sim.tgcDir = rnd01() < 0.5f ? -1.0f : 1.0f;
   sim.tgcT = rnd(10, 30);
@@ -223,7 +223,7 @@ void makeSim(Sim& sim) {
     int t = slot[k]; slot[k] = slot[j]; slot[j] = t;
   }
   for (int k = 0; k < N_SCHOOLS; k++) {
-    float home = 62.0f + slot[k] * 98.0f + rnd(-24, 24);
+    float home = VIEW::x0 + (VIEW::x1 - VIEW::x0) * (slot[k] + 1) / (N_SCHOOLS + 1) + rnd(-24, 24);
     float y = NEON.yLo + (NEON.yHi - NEON.yLo) * rnd(0.12f, 0.86f);
     sim.school[k] = { home, y, home, y, rnd(2, 6), 0, home, y };
   }
@@ -303,7 +303,7 @@ void makeSim(Sim& sim) {
 #endif
 
   for (int m = 0; m < N_MOTES; m++) {
-    sim.motes[m] = { rnd(10, 310), rnd(VIEW::ymap(22), VIEW::ymap(128)),
+    sim.motes[m] = { rnd(VIEW::x0 + 4, VIEW::x1 - 4), rnd(VIEW::ymap(22), VIEW::ymap(128)),
                      rnd(-1.2f, 1.2f), rnd(-0.4f, 0.9f),
                      rnd(0.05f, 0.22f), rnd(0, 6) };
   }
@@ -564,13 +564,13 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         if (f.actT <= 0) {
           if (f.nextAct <= 0) {
             f.act = ACT_SWIMOFF; f.actT = rnd(2.5f, 5.0f);
-            f.holdX = clampf(f.x + rnd(-80, 80), 24, 296);
+            f.holdX = clampf(f.x + rnd(-80, 80), VIEW::fishMinX, VIEW::fishMaxX);
             f.holdY = rnd(f.cfg->yLo + 2, sandY);
           } else {
             // a body length, no more - but walked rather than oozed, because
             // something that only moves between glances reads as a glitch
             f.act = ACT_CRAWL; f.actT = rnd(2.0f, 5.0f);
-            f.holdX = clampf(f.x + rnd(-22, 22), 20, 300);
+            f.holdX = clampf(f.x + rnd(-22, 22), VIEW::fishMinX, VIEW::fishMaxX);
             f.holdY = clampf(f.holdY + rnd(-4, 4), f.cfg->yLo, sandY);
           }
         }
@@ -641,7 +641,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
     // however far the flick threw it, it belongs back down on the sand
     if (f.act == ACT_PICK && f.y < f.cfg->yLo - 10) {
       f.act = ACT_SWIMOFF; f.actT = rnd(2.5f, 5.0f);
-      f.holdX = clampf(f.x + rnd(-30, 30), 24, 296);
+      f.holdX = clampf(f.x + rnd(-30, 30), VIEW::fishMinX, VIEW::fishMaxX);
       f.holdY = rnd(f.cfg->yLo + 4, sandY);
     }
 
@@ -663,7 +663,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         f.nextAct -= dt;
         if (f.nextAct <= 0 && sim.stress < 0.2f) {
           f.act = ACT_DIVE; f.actT = 6.0f;
-          f.holdX = clampf(f.x + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(20, 60), 30, 290);
+          f.holdX = clampf(f.x + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(20, 60), VIEW::fishMinX, VIEW::fishMaxX);
           f.holdY = f.cfg->yHi + rnd(12, 42);
         }
         break;
@@ -672,7 +672,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         f.actT -= dt;
         if (fabsf(f.y - f.holdY) < 5 || f.actT <= 0) {
           f.act = ACT_RETURN; f.actT = 8.0f;
-          f.holdX = clampf(f.x + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(30, 70), 30, 290);
+          f.holdX = clampf(f.x + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(30, 70), VIEW::fishMinX, VIEW::fishMaxX);
         }
         break;
       case ACT_RETURN:
@@ -746,13 +746,13 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
           } else if (r < 0.18f) {
             f.act = ACT_DANCE; f.actT = 25.0f;
             f.reps = (int8_t)(3 + (int)rnd(0, 4));
-            f.holdX = (f.x < 160) ? VIEW::x0 + 9 : VIEW::x1 - 9;
+            f.holdX = (f.x < (VIEW::x0 + VIEW::x1) * 0.5f) ? VIEW::x0 + 9 : VIEW::x1 - 9;
             f.holdY = floorY - rnd(45, 85);
           } else {
             f.act = ACT_GRAZE; f.actT = rnd(2.0f, 5.0f);
             // near the others, most of the time
             float cx = (rnd01() < 0.75f) ? gx : f.x;
-            f.holdX = clampf(cx + rnd(-60, 60), 20, 300);
+            f.holdX = clampf(cx + rnd(-60, 60), VIEW::fishMinX, VIEW::fishMaxX);
             f.holdY = floorY - rnd(0, (f.cfg->yHi - f.cfg->yLo) * 0.4f);
           }
         }
@@ -775,7 +775,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         if (fabsf(f.y - f.holdY) < 6 && fabsf(f.x - f.holdX) < 14) {
           if (--f.reps <= 0) {
             f.act = ACT_GRAZE; f.actT = rnd(2.0f, 5.0f);
-            f.holdX = clampf(gx + rnd(-50, 50), 20, 300);
+            f.holdX = clampf(gx + rnd(-50, 50), VIEW::fishMinX, VIEW::fishMaxX);
             f.holdY = floorY - rnd(0, 6);
           } else {
             f.holdY = (f.holdY > floorY - 20) ? floorY - rnd(45, 85) : floorY - rnd(0, 6);
@@ -783,21 +783,21 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         }
         if (f.actT <= 0) {
           f.act = ACT_GRAZE; f.actT = rnd(2.0f, 5.0f);
-          f.holdX = clampf(gx + rnd(-50, 50), 20, 300);
+          f.holdX = clampf(gx + rnd(-50, 50), VIEW::fishMinX, VIEW::fishMaxX);
           f.holdY = floorY - rnd(0, 6);
         }
         break;
 
       default:
         f.act = ACT_GRAZE; f.actT = rnd(1.5f, 4.0f);
-        f.holdX = clampf(f.x + rnd(-60, 60), 20, 300);
+        f.holdX = clampf(f.x + rnd(-60, 60), VIEW::fishMinX, VIEW::fishMaxX);
         f.holdY = floorY - rnd(0, 4);
         break;
     }
     // a startle gets it up off its side and moving
     if (sim.stress > 0.45f && (f.act == ACT_REST || f.act == ACT_PLAYDEAD)) {
       f.act = ACT_GRAZE; f.actT = rnd(1.0f, 2.5f);
-      f.holdX = clampf(f.x + rnd(-80, 80), 20, 300);
+      f.holdX = clampf(f.x + rnd(-80, 80), VIEW::fishMinX, VIEW::fishMaxX);
       f.holdY = floorY - rnd(0, 6);
     }
     f.flat += (wantFlat - f.flat) * fminf(1.0f, dt * (wantFlat > f.flat ? 1.2f : 3.0f));
@@ -832,10 +832,10 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         if (f.actT <= 0) {
           if (f.nextAct <= 0) {
             f.act = ACT_DASH; f.actT = 5.0f;
-            f.holdX = clampf(f.x + rnd(-45, 45), 40, 280);
+            f.holdX = clampf(f.x + rnd(-45, 45), VIEW::fishMinX, VIEW::fishMaxX);
           } else {
             f.act = ACT_GRAZE; f.actT = rnd(2.0f, 5.5f);
-            f.holdX = clampf(f.x + rnd(-80, 80), 20, 300);
+            f.holdX = clampf(f.x + rnd(-80, 80), VIEW::fishMinX, VIEW::fishMaxX);
             f.holdY = floorY - rnd(0, (int)(f.cfg->yHi - f.cfg->yLo) / 3);
           }
         }
@@ -856,7 +856,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
         f.actT -= dt;
         if (f.actT <= 0) {
           f.act = ACT_SETTLE; f.actT = 14.0f;
-          f.holdX = clampf(f.x + rnd(-95, 95), 20, 300);
+          f.holdX = clampf(f.x + rnd(-95, 95), VIEW::fishMinX, VIEW::fishMaxX);
           f.holdY = floorY - rnd(0, (int)(f.cfg->yHi - f.cfg->yLo) / 3);
         }
         break;
@@ -873,7 +873,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
 
       default:                             // never mid-water; back to the sand
         f.act = ACT_GRAZE; f.actT = rnd(1.5f, 4.0f);
-        f.holdX = clampf(f.x + rnd(-70, 70), 20, 300);
+        f.holdX = clampf(f.x + rnd(-70, 70), VIEW::fishMinX, VIEW::fishMaxX);
         f.holdY = floorY - rnd(0, (int)(f.cfg->yHi - f.cfg->yLo) / 3);
         break;
     }
@@ -882,13 +882,13 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
     // the effort is near zero - it just hung there as if snagged on something.
     if (sim.stress > 0.45f && f.act == ACT_REST) {
       f.act = ACT_GRAZE; f.actT = rnd(1.0f, 2.5f);
-      f.holdX = clampf(f.x + rnd(-80, 80), 20, 300);
+      f.holdX = clampf(f.x + rnd(-80, 80), VIEW::fishMinX, VIEW::fishMaxX);
     }
     // safety net for any other way it could end up off the bottom while it
     // thinks it is working the substrate: glide back down instead of hovering
     if ((f.act == ACT_GRAZE || f.act == ACT_REST) && f.y < f.cfg->yLo - 12) {
       f.act = ACT_SETTLE; f.actT = 14.0f;
-      f.holdX = clampf(f.x + rnd(-40, 40), 20, 300);
+      f.holdX = clampf(f.x + rnd(-40, 40), VIEW::fishMinX, VIEW::fishMaxX);
       f.holdY = floorY - rnd(0, 4);
     }
     f.thrash += (wantThrash - f.thrash)
@@ -921,7 +921,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
           f.holdX = f.x; f.holdY = f.y;
         } else if (f.pers == PERS_GULPER) {
           f.act = ACT_RISE; f.actT = 9.0f;
-          f.holdX = clampf(f.x + rnd(-40, 40), 35, 285);
+          f.holdX = clampf(f.x + rnd(-40, 40), VIEW::fishMinX, VIEW::fishMaxX);
           f.holdY = surfaceY;
         } else {
           f.act = ACT_PARK; f.actT = 10.0f;
@@ -930,7 +930,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
             f.holdX = (rnd01() < 0.5f) ? VIEW::x0 + 11 : VIEW::x1 - 11;
             f.holdY = rnd(lo + (hi - lo) * 0.3f, hi);
           } else {                          // hanging at the foot of its layer
-            f.holdX = rnd(45, 275);
+            f.holdX = rnd(VIEW::x0 + VIEW::W * 0.10f, VIEW::x1 - VIEW::W * 0.10f);
             f.holdY = hi - rnd(0, 8);
           }
         }
@@ -961,7 +961,7 @@ static float stepAct(Sim& sim, Fish& f, float dt) {
       break;
 
     case ACT_SINK:
-      f.tx = clampf(f.x + (fcos(f.heading) >= 0 ? 30.0f : -30.0f), 35, 285);
+      f.tx = clampf(f.x + (fcos(f.heading) >= 0 ? 30.0f : -30.0f), VIEW::fishMinX, VIEW::fishMaxX);
       f.ty = f.holdY; want = 0.5f;
       f.actT -= dt;
       if (fabsf(f.y - f.holdY) < 8 || f.actT <= 0) { f.act = ACT_SWIM; f.nextAct = rnd(12, 32); }
@@ -1190,7 +1190,7 @@ static void stepFish(Sim& sim, Fish& f, float dt) {
       f.retarget = rnd(6, 16);
       if (c->roam > 0) {
         // holds a patch of the tank rather than crossing it
-        f.tx = clampf(f.x + rnd(-c->roam, c->roam), 22, 298);
+        f.tx = clampf(f.x + rnd(-c->roam, c->roam), VIEW::fishMinX, VIEW::fishMaxX);
         f.ty = clampf(f.y + rnd(-c->roam * 0.45f, c->roam * 0.45f),
                       c->yLo, c->yHi);
       } else {
@@ -1200,10 +1200,10 @@ static void stepFish(Sim& sim, Fish& f, float dt) {
         // screen - which is exactly where every fish ends up. Picking a
         // destination it has to travel to keeps the tank evenly used.
         float lo, hi;
-        if ((f.x < 160.0f) != (rnd01() < 0.25f)) {      // usually cross over
-          lo = fminf(f.x + 70.0f, 250.0f); hi = 298.0f;
+        if ((f.x < (VIEW::x0 + VIEW::x1) * 0.5f) != (rnd01() < 0.25f)) {      // usually cross over
+          lo = fminf(f.x + 70.0f, VIEW::x0 + (VIEW::x1 - VIEW::x0) * 0.76f); hi = VIEW::fishMaxX;
         } else {
-          lo = 22.0f; hi = fmaxf(f.x - 70.0f, 70.0f);
+          lo = VIEW::fishMinX; hi = fmaxf(f.x - 70.0f, VIEW::x0 + (VIEW::x1 - VIEW::x0) * 0.20f);
         }
         f.tx = rnd(lo, hi);
         // upper part of its own layer most of the time, with occasional dives
@@ -1219,7 +1219,7 @@ static void stepFish(Sim& sim, Fish& f, float dt) {
     dbgT -= dt;
     if (dbgT <= 0) {
       dbgT = 2.5f;
-      f.tx = clampf(fcos(f.heading) >= 0 ? f.x - 90.0f : f.x + 90.0f, 30, 290);
+      f.tx = clampf(fcos(f.heading) >= 0 ? f.x - 90.0f : f.x + 90.0f, VIEW::fishMinX, VIEW::fishMaxX);
       f.ty = clampf(f.y + rnd(-10, 10), c->yLo, c->yHi);
       f.retarget = 10;
     }
@@ -1232,8 +1232,8 @@ static void stepFish(Sim& sim, Fish& f, float dt) {
     // far enough out that the turn itself (TURN_R of its length) fits before
     // the glass - pinned against a pane it cannot swim round the curve
     const float room = 8.0f + TURN_R * c->W * f.sf;
-    if (f.x < VIEW::x0 + room) f.tx = fmaxf(f.tx, 120.0f);
-    if (f.x > VIEW::x1 - room) f.tx = fminf(f.tx, 200.0f);
+    if (f.x < VIEW::x0 + room) f.tx = fmaxf(f.tx, VIEW::x0 + (VIEW::x1 - VIEW::x0) * 0.30f);
+    if (f.x > VIEW::x1 - room) f.tx = fminf(f.tx, VIEW::x0 + (VIEW::x1 - VIEW::x0) * 0.70f);
     if (f.y < c->yLo + 4) f.ty = fmaxf(f.ty, c->yLo + (c->yHi - c->yLo) * 0.35f);
     if (f.y > c->yHi - 4) f.ty = fminf(f.ty, c->yHi - (c->yHi - c->yLo) * 0.35f);
   }
@@ -1293,7 +1293,7 @@ static void stepFish(Sim& sim, Fish& f, float dt) {
         // from a standstill it goes on a little way and stands there instead
         // - not back to where it was
         if (f.act == ACT_HOLD) {
-          f.holdX = clampf(f.holdX + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(8, 16), 25, 295);
+          f.holdX = clampf(f.holdX + (fcos(f.heading) >= 0 ? 1.0f : -1.0f) * rnd(8, 16), VIEW::fishMinX, VIEW::fishMaxX);
           f.holdY = clampf(f.holdY + rnd(-5, 5), c->yLo, c->yHi);
         }
       }
@@ -1469,7 +1469,7 @@ static void stepSchool(School& s, float dt) {
     bool far = rnd01() < 0.25f;
     s.dash = far ? 1.0f : 0.0f;
     // each shoal roams around its own stretch of the tank
-    s.tx = clampf(s.home + rnd(-95, 95) + (far ? rnd(-60, 60) : 0), 25, 295);
+    s.tx = clampf(s.home + rnd(-95, 95) + (far ? rnd(-60, 60) : 0), VIEW::fishMinX, VIEW::fishMaxX);
     s.ty = clampf(s.homeY + rnd(-20, 20), NEON.yLo + 8, NEON.yHi - 8);
   }
   float v = s.dash > 0 ? 60.0f : 22.0f;
@@ -1503,7 +1503,7 @@ static void stepTranslucentShoal(Sim& sim, float dt) {
   sim.tgcT -= dt;
   if (sim.tgcT <= 0) {
     sim.tgcT = rnd(15, 45);
-    sim.tgcTx = clampf(sim.tgcX + sim.tgcDir * rnd(0, 90), 70, 250);
+    sim.tgcTx = clampf(sim.tgcX + sim.tgcDir * rnd(0, 90), VIEW::x0 + VIEW::W * 0.18f, VIEW::x1 - VIEW::W * 0.18f);
     sim.tgcTy = rnd(TRANSLUCENT.yLo + 14, TRANSLUCENT.yHi - 14);
   }
   float dx = sim.tgcTx - sim.tgcX, dy = sim.tgcTy - sim.tgcY;
@@ -1649,15 +1649,15 @@ void stepSim(Sim& sim, float dt) {
     m.y += m.vy * dt;
     if (m.y > VIEW::floorY - 3) m.y = VIEW::horizonY + 3;
     if (m.y < VIEW::horizonY + 2) m.y = VIEW::floorY - 4;
-    if (m.x < 6) m.x = 314;
-    if (m.x > 314) m.x = 6;
+    if (m.x < VIEW::x0 + 6) m.x = VIEW::x1 - 6;
+    if (m.x > VIEW::fishMaxX) m.x = VIEW::x0 + 6;
   }
 }
 
 // The water column sloshes sideways, the school darts away, nearby fish burst
 // and a couple lunge toward the viewer. No surface ripples (side view).
 void tapWater(Sim& sim, float x, float y) {
-  float dir = x < 160 ? 1.0f : -1.0f;
+  float dir = x < (VIEW::x0 + VIEW::x1) * 0.5f ? 1.0f : -1.0f;
   if (sim.nSurge < MAX_SURGE) sim.surges[sim.nSurge++] = { 0, 0.9f, dir, 1 };
   sim.stress = fminf(1.0f, sim.stress + 0.7f);
   // every shoal darts away from the tap
@@ -1665,7 +1665,7 @@ void tapWater(Sim& sim, float x, float y) {
     School& s = sim.school[k];
     // bolting away from the tap, but still around its own stretch of glass -
     // otherwise a tap near one end herds every shoal into the same corner
-    s.tx = clampf(s.home + (s.home < x ? -1.0f : 1.0f) * rnd(35, 95), 25, 295);
+    s.tx = clampf(s.home + (s.home < x ? -1.0f : 1.0f) * rnd(35, 95), VIEW::fishMinX, VIEW::fishMaxX);
     s.ty = clampf(s.homeY + rnd(-22, 22), NEON.yLo + 8, NEON.yHi - 8);
     s.timer = 4; s.dash = 1;
   }

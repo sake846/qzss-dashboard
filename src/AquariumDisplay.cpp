@@ -18,11 +18,12 @@
 
 namespace {
 constexpr uint32_t frameIntervalUs = 33333;
-constexpr int scale = 3;
 constexpr int displayWidth = 1280;
 constexpr int displayHeight = 654;
+constexpr int scale = 3;
 constexpr int centerLeft = (displayWidth - FB_W * scale) / 2;
 constexpr int centerRight = centerLeft + FB_W * scale;
+constexpr int backgroundImageWidth = 320;
 constexpr int tankTop = 66;
 constexpr int cropTop = 11;
 constexpr int sourceRows = displayHeight / scale;
@@ -86,6 +87,23 @@ bool initializeAquarium() {
     const unsigned pick = esp_random() % N_BG_IMAGES;
     if (!backdrop.drawJpg(BG_IMAGES[pick].data, BG_IMAGES[pick].len, 0, 0)) return false;
     backdrop.readRect(0, 0, FB_W, FB_H, reinterpret_cast<lgfx::rgb565_t*>(BGBUF));
+    for (int y = 0; y < FB_H; ++y) {
+        uint16_t* row = BGBUF + static_cast<size_t>(y) * FB_W;
+        uint16_t sourceRow[backgroundImageWidth];
+        std::copy_n(row, backgroundImageWidth, sourceRow);
+        for (int x = 0; x < FB_W; ++x) {
+            const float sourceX = static_cast<float>(x) * (backgroundImageWidth - 1) / (FB_W - 1);
+            const int x0 = static_cast<int>(sourceX);
+            const int x1 = std::min(x0 + 1, backgroundImageWidth - 1);
+            const int blend = static_cast<int>((sourceX - x0) * 256.0f);
+            const uint16_t left = sourceRow[x0];
+            const uint16_t right = sourceRow[x1];
+            const int red = ((((left >> 11) & 0x1F) * (256 - blend)) + (((right >> 11) & 0x1F) * blend) + 128) >> 8;
+            const int green = ((((left >> 5) & 0x3F) * (256 - blend)) + (((right >> 5) & 0x3F) * blend) + 128) >> 8;
+            const int blue = (((left & 0x1F) * (256 - blend)) + ((right & 0x1F) * blend) + 128) >> 8;
+            row[x] = static_cast<uint16_t>((red << 11) | (green << 5) | blue);
+        }
+    }
 
     fastMathInit();
     lightInit();

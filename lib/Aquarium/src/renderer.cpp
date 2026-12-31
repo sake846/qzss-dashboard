@@ -1117,7 +1117,7 @@ static void toAir(Fish& g, const Fish& f) {
   const float S = SURFACE_Y;
   // about the fish's own position, with a little of the pull towards the
   // middle of the view that a real change of magnification has
-  const float ax = f.x, pull = (160.0f - f.x) * 0.05f;
+  const float ax = f.x, pull = (FB_W * 0.5f - f.x) * 0.05f;
   for (int b = 0; b < BONES; b++) {
     g.bones[b].x = ax + (f.bones[b].x - ax) * AIR_SCALE + pull;
     g.bones[b].y = S - (S - f.bones[b].y) * AIR_SCALE;

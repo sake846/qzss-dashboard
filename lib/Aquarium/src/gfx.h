@@ -12,8 +12,8 @@
 
 // --- tank framebuffer geometry ---------------------------------------------
 // The whole panel is the tank: a photo backdrop with the fish composited over
-// it, so the framebuffer covers all 320x240 and is pushed as one image.
-static const int SCR_W = 320;
+// it, so the 426x240 framebuffer fills nearly the full panel width at 3x.
+static const int SCR_W = 426;
 static const int SCR_H = 240;
 static const int FB_W = SCR_W;
 static const int FB_H = SCR_H;
