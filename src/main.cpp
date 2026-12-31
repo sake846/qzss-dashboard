@@ -22,6 +22,7 @@
 #include "GnssDcrInput.h"
 #include "GnssDecodeWorker.h"
 #include "UsbVcpStream.h"
+#include "AquariumDisplay.h"
 
 uint32_t QzssDcr::receiverMillis() { return millis(); }
 
@@ -105,6 +106,7 @@ void applyReceiverStats() {
 
 unsigned selected = 0, page = 0;
 bool dirty = true, seen = false, synced = false, settingsMode = false, gpsFix = false;
+bool aquariumOnly = false;
 constexpr uint8_t renderStatus=1, renderBody=2, renderMap=4, renderDetails=8, renderMarker=16;
 constexpr uint8_t renderAll=renderStatus|renderBody|renderMap|renderDetails|renderMarker;
 uint8_t dirtyRegions=renderAll;
@@ -580,7 +582,9 @@ void serviceSounds(uint32_t now) {
     M5.Speaker.setVolume(volume*step.gain/255);
     const auto &wave=alarmStep?alarmWave:chimeWave;
     if (!M5.Speaker.tone(step.frequency,step.duration,0,true,wave,std::size(wave))) {
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
         Serial.println("Speaker playback failed");
+#endif
         playingSound=PlayingSound::None;
         soundStep=0;
         soundStepDelay=0;
@@ -2867,6 +2871,8 @@ void drawSettings() {
                   marineEnabled?"海洋 表示中":"海洋 非表示",marineEnabled?green:muted,20);
     settingButton(1072,settingsTopButtonY,settingsButtonWidth,settingsButtonHeight,
                   largeText?"文字 大きめ":"文字 標準",largeText?green:ink,20);
+    settingButton(904,settingsTopSecondY,304,settingsButtonHeight,
+                  aquariumOnly?"水槽のみ  オン":"水槽のみ  オフ",aquariumOnly?green:ink,20);
 
     settingButton(72,settingsBottomButtonY,settingsButtonWidth,settingsButtonHeight,
                   includeRemoteIslands?"離島 含む":"離島 除く",ink,20);
@@ -2943,7 +2949,9 @@ void serviceUsbRecovery(uint32_t now) {
         if (M5.Power.setExtOutput(false,m5::ext_USB)) {
             usbVbusEnabled=false;
             usbRecovery=UsbRecovery::PowerOff;
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
             Serial.println("[qzss] USB GNSS silent; cycling USB-A power");
+#endif
         }
         beginGpsProbe();
         pending=false;
@@ -2974,7 +2982,11 @@ void setup() {
     cfg.output_power=false;
     M5.begin(cfg);
     Serial.begin(115200);
-    if (!rx.setCapacity(128)) Serial.println("[qzss] history allocation failed; using 32 entries");
+    if (!rx.setCapacity(128)) {
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
+        Serial.println("[qzss] history allocation failed; using 32 entries");
+#endif
+    }
     preferences.begin("qzss-dcr",false);
     const auto portMode=preferences.getUChar("gnssPort",0);
     if (portMode<std::size(gnssPortLabels)) gnssPortMode=static_cast<GnssPortMode>(portMode);
@@ -3012,13 +3024,19 @@ void setup() {
     applyBrightness();
     includeRemoteIslands=preferences.getBool("mapIslands",false);
     largeText=preferences.getBool("largeText",false);
+    aquariumOnly=preferences.getBool("aquariumOnly",false);
     displayMask=(preferences.getUInt("display2",allHazards)&marineInformationMask)|
                 (allHazards&~marineInformationMask);
     rx.setDisplayMask(displayMask);
-    if (gnssDecodeWorker.start(displayMask))
+    if (gnssDecodeWorker.start(displayMask)) {
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
         Serial.println("[qzss] GNSS decoder task started on separate P4 core");
-    else
+#endif
+    } else {
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
         Serial.println("[qzss] decode worker unavailable; using loop decoder");
+#endif
+    }
     intervalIndex=preferences.getUChar("rotation",3);
     if (intervalIndex>=std::size(intervals)) intervalIndex=3;
     lastScreenActivity=millis();
@@ -3143,6 +3161,10 @@ void loop() {
                 pageCountSource=nullptr;
                 pageCountsDirty=true;
                 selectReport(selected);
+            } else if (touch.y>=settingsTopSecondY && touch.y<settingsTopSecondY+settingsButtonHeight &&
+                       touch.x>=904 && touch.x<1208) {
+                aquariumOnly=!aquariumOnly;
+                preferences.putBool("aquariumOnly",aquariumOnly);
             } else if (touch.y>=settingsBottomButtonY && touch.y<settingsBottomButtonY+settingsButtonHeight &&
                        touch.x>=72 && touch.x<208) {
                 includeRemoteIslands=!includeRemoteIslands;
@@ -3173,7 +3195,7 @@ void loop() {
             } else if (touch.y>=settingsDoneY && touch.y<settingsDoneY+settingsDoneHeight &&
                        touch.x>=settingsDoneX && touch.x<settingsDoneX+settingsDoneWidth) {
                 settingsMode=false;
-                refreshLive(!demo);
+                if (!aquariumOnly || demo) refreshLive(!demo);
                 if (browsing) selectReport(0);
             }
             markDirty(settingsMode?renderBody:renderAll);
@@ -3199,8 +3221,10 @@ void loop() {
     bool liveRefreshPending=false,focusLiveRefresh=false,browsingRefreshPending=false;
     auto acceptReport=[&](const Report &incoming,uint32_t receivedAt) {
         if (pageCountSource==&rx) pageCountsDirty=true;
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
         Serial.printf("[qzss] report hazard=%u bytes=%u\n",incoming.hazard,
                       static_cast<unsigned>(incoming.text.size()));
+#endif
         if (incoming.dcx && incoming.dcxCleared) {
             const bool fixed=gpsFix && millis()-lastFix<fixTimeout;
             if (updateSound!=UpdateSound::Off &&
@@ -3266,7 +3290,7 @@ void loop() {
             }
         }
     }
-    if (liveRefreshPending) refreshLive(focusLiveRefresh);
+    if (liveRefreshPending && !aquariumOnly) refreshLive(focusLiveRefresh);
     if (browsingRefreshPending) {
         unsigned pos=0;
         while (pos<rx.groupCount() && rx.groupKey(pos)!=previous) ++pos;
@@ -3303,11 +3327,12 @@ void loop() {
     if (now-lastExpiry>=1000) {
         lastExpiry=now;
         if (dimming==Dimming::Clock) applyBrightness();
-        if (live.expire(now)) refreshLive(false);
+        if (live.expire(now) && !aquariumOnly) refreshLive(false);
     }
     const unsigned seconds=intervals[intervalIndex];
     const uint32_t rotationDelay=seconds*1000u*(largeText?2u:1u);
-    if (!screenBlank() && !settingsMode && !rawFrameOverlay && !browsing && view().count && seconds && now-lastTurn>=rotationDelay) {
+    if (!screenBlank() && !settingsMode && !rawFrameOverlay && !browsing && (!aquariumOnly || demo) &&
+        view().count && seconds && now-lastTurn>=rotationDelay) {
         if ((page+1)*pageRows()<lines.size()) {
             showReportPage(page+1);
         }
@@ -3320,6 +3345,12 @@ void loop() {
         lastTurn=now;
     }
     if (gnssModule==GnssModule::At6668 && (!rx.qsm || now-rx.lastQsm>15000) && now-lastConfig>15000) configure();
+    const bool aquariumIdle=!settingsMode && !demo && !browsing &&
+        !receiverDetails && !rawFrameOverlay && (aquariumOnly || view().groupCount()==0);
+    static bool aquariumWasIdle=false;
+    if (aquariumWasIdle && !aquariumIdle) markDirty(renderAll);
+    if (!aquariumWasIdle && aquariumIdle) invalidateAquariumDisplay();
+    aquariumWasIdle=aquariumIdle;
     auto pushRegion=[](int x,int y,int width,int height) {
         M5.Display.setClipRect(x,y,width,height);
         canvas.pushSprite(&M5.Display,0,0);
@@ -3329,10 +3360,11 @@ void loop() {
         const bool full=surface!=&canvas || dirtyRegions==renderAll;
         const bool fullWidth=isNankaiGroup(selected);
         const bool detailsOverlay=receiverDetails || rawFrameOverlay;
+        const bool aquariumCoversBody=aquariumOnly && !settingsMode && !demo && !browsing && !detailsOverlay;
         const bool restoreDetails=(dirtyRegions&renderDetails) && !detailsOverlay;
         const bool redrawStatus=full || (dirtyRegions&renderStatus);
-        const bool redrawBody=full || restoreDetails || (dirtyRegions&renderBody);
-        const bool redrawMap=!fullWidth && (full || restoreDetails || (dirtyRegions&renderMap) ||
+        const bool redrawBody=!aquariumCoversBody && (full || restoreDetails || (dirtyRegions&renderBody));
+        const bool redrawMap=!aquariumCoversBody && !fullWidth && (full || restoreDetails || (dirtyRegions&renderMap) ||
             (detailsOverlay && (dirtyRegions&renderMarker)));
         const bool redrawDetails=detailsOverlay &&
             (full || (dirtyRegions&renderDetails) || redrawBody || redrawMap);
@@ -3357,7 +3389,7 @@ void loop() {
                 lastStatusUpdate=now;
             }
             if (redrawMap) drawMapPanel();
-            else if (!fullWidth && mapFrameAvailable && (dirtyRegions&renderMarker))
+            else if (!aquariumCoversBody && !fullWidth && mapFrameAvailable && (dirtyRegions&renderMarker))
                 marker=redrawMapMarker();
             if (redrawBody) drawReport();
             if (redrawDetails) {
@@ -3384,16 +3416,20 @@ void loop() {
         }
         static bool firstFrame=true;
         if (firstFrame) {
+#if defined(QZSS_ENABLE_VERBOSE_SERIAL_LOGS)
             Serial.println("[qzss] dashboard ready");
+#endif
             firstFrame=false;
         }
         dirty=false;
         dirtyRegions=0;
     }
+    if (aquariumIdle && !screenBlank()) drawAquariumIdle();
     // Map and body redraws can happen more often than once a second. The clock
     // must still reach the display even if neither redraw includes the header.
     const uint32_t afterDraw=millis();
-    if (!screenBlank() && !settingsMode && !receiverDetails && !rawFrameOverlay)
+    if (!screenBlank() && !settingsMode && !receiverDetails && !rawFrameOverlay &&
+        (!aquariumOnly || demo || browsing))
         drawHeadingMarquee(afterDraw,true);
     if (!screenBlank() && !settingsMode && afterDraw-lastClockCheck>=100) {
         lastClockCheck=afterDraw;
