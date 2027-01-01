@@ -6,9 +6,9 @@ M5Stack Tab5で、みちびきのL1S信号から災害・危機管理通報（DC
 - 表示する通報種別の選択、自動切替
 - 更新音と、現在地が対象となる緊急通報の警報音
 - GNSSユニットなしで試せる、公式試験データを使ったデモ
-- 表示対象の通報がない間に動く水槽画面（カメラ機能なし）
+- 表示対象の通報がない間に動く水槽画面 [Aquarium Espresso](https://github.com/mochimochi-man/Aquarium_Espresso)
 
-> 本プロジェクトは試作の受信モニターです。受信できない通報や復号・表示に未対応の項目があります。災害時は、気象庁や自治体などの公式情報を確認してください。
+> 災害時は、気象庁や自治体などの公式情報を確認してください。
 
 ## 動作画面
 
@@ -39,16 +39,17 @@ PORT.Aに個別配線する場合は、GNSSユニットの電源電圧とピン�
 
 | GNSSモジュール | 災危通報の入力 |
 | --- | --- |
-| AT6668 | QZQSM（MT43のみ） |
+| AT6668 | QZQSM |
 | u-blox M10 | UBX-RXM-SFRBX |
 | Airoha AG3335 | AirohaのL1Sバイナリ出力 |
 | その他の標準NMEA出力機器 | 測位と時刻同期 |
 
-**AT6668の制約:** AT6668で受信できる災危通報はDCR（MT43）のみです。拡張災危通報DCX（MT44）は受信できません。
+**AT6668の制約:** 受信できる災危通報はDCR（MT43）のみです。DCX（MT44）は受信できません。
+またM5Stack用GPSユニットを使用する時はファームウェアの更新が必要です。
+該当機種と更新方法は、M5Stackの資料を参照してください。[Unit GPS SMA](https://docs.m5stack.com/en/unit/Unit_GPS_SMA) · [AT6668のファームウェア更新](https://docs.m5stack.com/en/guide/common/at6668_internal_fw_upgrade)
 
-災危通報を受信するには、機種に応じた **QZSS L1Sの受信と電文出力** が必要です。機種名が同じでも、GNSS側のファームウェアや出力設定によっては測位だけが使える場合があります。AT6668の参考機種と更新方法は、M5Stackの資料を参照してください。[Unit GPS SMA](https://docs.m5stack.com/en/unit/Unit_GPS_SMA) · [AT6668のファームウェア更新](https://docs.m5stack.com/en/guide/common/at6668_internal_fw_upgrade)
-
-初期設定ではPORT.AとUSB-Aを自動で探します。NMEAの探索速度は38400、115200、9600、4800、57600 bpsです。USB-A側はCDC-ACM、CP210x、CH34x、FTDI、対応するPL2303 Gシリーズを扱います。実機で認識した機種と接続先は **受信詳細** で確認できます。
+初期設定ではPORT.AとUSB-Aを自動で探します。NMEAの探索速度は38400、115200、9600、4800、57600 bpsです。
+USB-A側はCDC-ACM、CP210x、CH34x、FTDI、対応するPL2303 Gシリーズを扱います。実機で認識した機種と接続先は **受信詳細** で確認できます。
 
 ## 2. ファームウェアを書き込む
 
