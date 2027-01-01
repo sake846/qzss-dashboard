@@ -22,18 +22,8 @@ M5Stack Tab5で、みちびきのL1S信号から災害・危機管理通報（DC
 
 | 接続先 | 用途 |
 | --- | --- |
-| Tab5のUSB-C | PCと接続して書き込み、シリアルログを確認 |
 | Tab5のPORT.A | Grove UARTのGNSSユニットを接続 |
 | Tab5のUSB-A | USBシリアル接続のGNSSユニットを接続 |
-
-PORT.Aに個別配線する場合は、GNSSユニットの電源電圧とピン配置を確認し、TXとRXを交差させます。[M5Stack Tab5のピン表](https://docs.m5stack.com/en/core/Tab5#hy2-0-4p)
-
-| PORT.Aの線 | Tab5側 | GNSS側 |
-| --- | --- | --- |
-| 白 | G54 / RX | TX |
-| 黄 | G53 / TX | RX |
-| 赤 | 5 V電源 | 5 V入力対応のユニットの電源 |
-| 黒 | GND | GND |
 
 ### 対応するGNSS出力
 
@@ -52,6 +42,14 @@ PORT.Aに個別配線する場合は、GNSSユニットの電源電圧とピン�
 USB-A側はCDC-ACM、CP210x、CH34x、FTDI、対応するPL2303 Gシリーズを扱います。実機で認識した機種と接続先は **受信詳細** で確認できます。
 
 ## 2. ファームウェアを書き込む
+
+### Web Flasher
+
+書き込み先は既存の [Meshtastic Web Flasher](https://sake846.github.io/meshtastic/) に一本化しています。**PC版Google Chromeでアクセスしてください。** EdgeではMicrosoft Defender SmartScreenに危険なページとしてブロックされるため、警告画面で続行しないでください。
+
+Tab5向けファームウェアも書けるESP32用の汎用ページで、単体アプリの `firmware.bin` は `0x10000`、結合イメージの `firmware.factory.bin` は `0x0` に自動設定されます。画面に表示されるファイル名と書き込み先を確認してください。
+
+通常更新は `firmware.bin` を選び、`Erase All` をオフにします。既存のブートローダー、パーティション、設定を保持します。初回導入や復旧で `firmware.factory.bin` を使うと、ブートローダーとパーティションも更新し、保存済み設定は初期化されます。
 
 ### ビルド
 
@@ -80,14 +78,6 @@ PlatformIOの通常の書き込みは、本体のアプリとパーティショ�
 書き込みに接続できない場合は、シリアルモニターを閉じて再試行します。必要に応じて、USB-Cをつないだ状態で電源ボタンを長押しし、緑のLEDが点滅したら離してダウンロードモードに入れます。ポート番号が変わった場合は再確認してください。[M5Stackのダウンロードモード手順](https://docs.m5stack.com/en/core/Tab5#download-mode)
 
 ビルド結果は `.pio/build/tab5/` に出力されます。`firmware.bin` はアプリ単体、`firmware.factory.bin` はブートローダーとパーティションテーブルを含む結合イメージです。通常は上記のPlatformIOの書き込みコマンドを使います。
-
-### Web Flasher
-
-書き込み先は既存の [Meshtastic Web Flasher](https://sake846.github.io/meshtastic/) に一本化しています。**PC版Google Chromeでアクセスしてください。** EdgeではMicrosoft Defender SmartScreenに危険なページとしてブロックされるため、警告画面で続行しないでください。
-
-Tab5向けファームウェアも書けるESP32用の汎用ページで、単体アプリの `firmware.bin` は `0x10000`、結合イメージの `firmware.factory.bin` は `0x0` に自動設定されます。画面に表示されるファイル名と書き込み先を確認してください。
-
-通常更新は `firmware.bin` を選び、`Erase All` をオフにします。既存のブートローダー、パーティション、設定を保持します。初回導入や復旧で `firmware.factory.bin` を使うと、ブートローダーとパーティションも更新し、保存済み設定は初期化されます。
 
 ## 3. デモを試す・実受信を確認する
 
@@ -144,6 +134,8 @@ WindowsではVisual Studioの **x64 Native Tools コマンドプロンプト** �
 地図やデモの生成スクリプトは [tools/](tools/) にあります。GISの処理用に `pyshp`、`numpy`、`shapely`、デモ資料の読み取りに `pypdf` を使います。通常のビルドは同梱済みのデータを使います。
 
 ## ライセンス・データ出典
+
+第三者ソフトウェアと地図・データのライセンス、出典、配布時の表示は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にまとめています。特に、河川データには非商用条件があります。
 
 ソースコードのライセンスは [GNU GPL v3](LICENSE) を参照してください。参照・移植元は [Meshtastic firmware](https://github.com/meshtastic/firmware)（参照時 `c88781fb138f9c806a528cb1ea41ad751354e413`）のGNSS受信・災危通報処理と、AT6668の受信設定例です。通報待機中の水槽描画は [Aquarium Espresso](https://github.com/mochimochi-man/Aquarium_Espresso) の魚・水槽レンダラーを移植しており、同梱部分のMITライセンスは [lib/Aquarium/LICENSE](lib/Aquarium/LICENSE) を参照してください。カメラ、SDカード、魚の写真取り込み機能は含めていません。コード表のMITライセンス表記は [QzssDcrCodeTables.LICENSE](src/QzssDcrCodeTables.LICENSE)、USBシリアルライブラリの由来とライセンスは [UsbVcpHost](lib/UsbVcpHost/README.md) を参照してください。
 
