@@ -4,6 +4,8 @@
 // Work on copies only. A frame can contain several independently expiring warnings.
 class LiveReports : public ReportList {
     static unsigned dcxMinutes(const Report &r) {
+        // Test bulletins are retained for no longer than fifteen minutes.
+        if (r.training) return 15;
         switch (r.dcxDuration) {
         case 1: return 6*60;
         case 2: return 12*60;
@@ -39,22 +41,26 @@ class LiveReports : public ReportList {
     // QZSS DCR application note v3, pp. 28–29. Times are from issue, not retransmission.
     static unsigned minutes(const Report &r,unsigned code) {
         using QzssDcr::getBits;
-        // Keep non-volcanic cancellation bulletins visible for at most three hours.
-        if (r.hazard != 8 && info(r) == 2) return 180;
-        switch (r.hazard) {
-        case 1: return 5;
-        case 2: case 3: return 120;
-        case 4: return info(r)==2?120:1440;
-        case 5: return getBits(r.frame,80,4)==2?180:getBits(r.frame,80,4)<=2?600:1440;
-        case 6: return 600;
-        case 9: return getBits(r.frame,69,2)==1?60:360;
-        case 8: return info(r)==2?180:1440;
-        case 10: return clearWeather(r) || code==21 || code==22?180:1440;
-        case 11: return info(r)==2 || code==1?180:1440;
-        case 12: return 180;
-        case 14: return code==0?180:1440;
-        default: return 1440;
-        }
+        const unsigned lifetime=[&]() {
+            // Keep non-volcanic cancellation bulletins visible for at most three hours.
+            if (r.hazard != 8 && info(r) == 2) return 180;
+            switch (r.hazard) {
+            case 1: return 5;
+            case 2: case 3: return 120;
+            case 4: return info(r)==2?120:1440;
+            case 5: return getBits(r.frame,80,4)==2?180:getBits(r.frame,80,4)<=2?600:1440;
+            case 6: return 600;
+            case 9: return getBits(r.frame,69,2)==1?60:360;
+            case 8: return info(r)==2?180:1440;
+            case 10: return clearWeather(r) || code==21 || code==22?180:1440;
+            case 11: return info(r)==2 || code==1?180:1440;
+            case 12: return 180;
+            case 14: return code==0?180:1440;
+            default: return 1440;
+            }
+        }();
+        // Preserve shorter DCR lifetimes while capping test bulletins at fifteen minutes.
+        return r.training && lifetime>15 ? 15 : lifetime;
     }
     // Compare the yearless UTC fields across New Year, even before GPS sync.
     static int issueOrder(const Report &a,const Report &b) {
@@ -219,7 +225,6 @@ public:
             if (r.dcxCleared || dcxExpired(r,now,utc)) return removed;
             for (unsigned i=0;i<count;++i) if (history[i].id==r.id) return false;
             unsigned pos=0;
-            if (r.training) while (pos<count && !history[pos].training) ++pos;
             if (pos==historyCapacity) return false;
             if (count<historyCapacity) ++count;
             for (unsigned i=count-1;i>pos;--i) history[i]=std::move(history[i-1]);
@@ -260,9 +265,8 @@ public:
             if (i!=n) history[n]=std::move(history[i]);
             ++n;
         }
-        // Keep real bulletins first, including when the live list fills up.
+        // Put every newly accepted bulletin first, including test bulletins.
         unsigned pos=0;
-        if (r.training) while (pos<n && !history[pos].training) ++pos;
         if (pos==historyCapacity) return false;
         count=n<historyCapacity?n+1:historyCapacity;
         for (unsigned i=count-1;i>pos;--i) history[i]=std::move(history[i-1]);

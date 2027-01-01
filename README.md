@@ -6,6 +6,7 @@ M5Stack Tab5で、みちびきのL1S信号から災害・危機管理通報（DC
 - 表示する通報種別の選択、自動切替
 - 更新音と、現在地が対象となる緊急通報の警報音
 - GNSSユニットなしで試せる、公式試験データを使ったデモ
+- 表示対象の通報がない間に動く水槽画面（カメラ機能なし）
 
 > 本プロジェクトは試作の受信モニターです。受信できない通報や復号・表示に未対応の項目があります。災害時は、気象庁や自治体などの公式情報を確認してください。
 
@@ -143,7 +144,7 @@ WindowsではVisual Studioの **x64 Native Tools コマンドプロンプト** �
 
 ## ライセンス・データ出典
 
-ソースコードのライセンスは [GNU GPL v3](LICENSE) を参照してください。参照・移植元は [Meshtastic firmware](https://github.com/meshtastic/firmware)（参照時 `c88781fb138f9c806a528cb1ea41ad751354e413`）のGNSS受信・災危通報処理と、AT6668の受信設定例です。コード表のMITライセンス表記は [QzssDcrCodeTables.LICENSE](src/QzssDcrCodeTables.LICENSE)、USBシリアルライブラリの由来とライセンスは [UsbVcpHost](lib/UsbVcpHost/README.md) を参照してください。
+ソースコードのライセンスは [GNU GPL v3](LICENSE) を参照してください。参照・移植元は [Meshtastic firmware](https://github.com/meshtastic/firmware)（参照時 `c88781fb138f9c806a528cb1ea41ad751354e413`）のGNSS受信・災危通報処理と、AT6668の受信設定例です。通報待機中の水槽描画は [Aquarium Espresso](https://github.com/mochimochi-man/Aquarium_Espresso) の魚・水槽レンダラーを移植しており、同梱部分のMITライセンスは [lib/Aquarium/LICENSE](lib/Aquarium/LICENSE) を参照してください。カメラ、SDカード、魚の写真取り込み機能は含めていません。コード表のMITライセンス表記は [QzssDcrCodeTables.LICENSE](src/QzssDcrCodeTables.LICENSE)、USBシリアルライブラリの由来とライセンスは [UsbVcpHost](lib/UsbVcpHost/README.md) を参照してください。
 
 同梱する地図・データには出典ごとの利用条件があります。
 
