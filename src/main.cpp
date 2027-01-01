@@ -3410,7 +3410,7 @@ void loop() {
         } else soundNewReport(incoming);
         if (live.add(incoming,receivedAt,rx)) {
             liveRefreshPending=true;
-            focusLiveRefresh|=!incoming.training && ReportList::enabled(displayMask,incoming);
+            focusLiveRefresh|=ReportList::enabled(displayMask,incoming);
         }
     };
     if (gpsReady && millis()-lastByte>=gnssSilenceMs && !gnssStream().available()) {
