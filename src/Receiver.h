@@ -536,6 +536,9 @@ class Receiver : public ReportList {
     }
 
     bool receiveDcx(const uint8_t *frame,uint32_t now) {
+        // A valid DCX Null Message means there is no bulletin to display.
+        // It is not a decoding failure.
+        if (QzssDcx::isNullMessage(frame)) return false;
         QzssDcx::Message decoded;
         if (!QzssDcx::decode(frame,decoded)) { ++failed; return false; }
         // This dashboard decodes Japan's assigned DCX providers and known hazard codes.

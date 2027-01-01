@@ -31,6 +31,15 @@ struct Message {
     bool test=false, cleared=false;
 };
 
+inline bool isNullMessage(const uint8_t *frame) {
+    if (!frame) return false;
+    using QzssDcr::getBits;
+    using QzssDcr::getBits64;
+    return getBits(frame,24,2)==0 && getBits(frame,26,9)==111 &&
+           getBits64(frame,35,64)==0 && getBits64(frame,99,47)==0 &&
+           getBits64(frame,146,64)==0 && getBits(frame,210,10)==0;
+}
+
 inline const char *hazardName(unsigned code) {
     switch (code) {
     case 1: return "危険物質等による空爆";
